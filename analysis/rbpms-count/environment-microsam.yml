@@ -1,0 +1,30 @@
+# Conda environment for microsam_count.ipynb (micro-SAM brings PyTorch, so it is kept apart
+# from the light rbpms-count environment). Create it with:
+#   conda env create -f environment-microsam.yml        (mamba is much faster: mamba env create ...)
+# Then pick the "rbpms-microsam" kernel in JupyterLab / VS Code.
+#
+# GPU: on a Mac, PyTorch uses the Apple GPU automatically. On Linux or Windows with an NVIDIA GPU,
+# uncomment the pytorch line below before creating the environment, otherwise conda may install
+# a CPU-only PyTorch. (Linux also needs the cuda-version line.)
+name: rbpms-microsam
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - micro_sam>=2         # Segment Anything for Microscopy 2
+  # - pytorch=*=cuda*
+  # - cuda-version=12
+  - numpy
+  - tifffile
+  - pandas>=2.0
+  - matplotlib>=3.7
+  - tqdm
+  - ipykernel
+  - pip
+  - pip:
+      # reads .czi / .nd2 / .lif directly; not needed for TIFFs or for output/normalized from the Fiji notebook
+      - bioio
+      - bioio-czi
+      - bioio-nd2
+      - bioio-lif

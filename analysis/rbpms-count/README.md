@@ -235,6 +235,39 @@ Counting again after reviewing means the review has to be done again, so settle 
 
 ---
 
+## Counting with micro-SAM (experimental)
+
+`microsam_count.ipynb` is a second, separate way to count: it uses
+[micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for Microscopy 2),
+a deep-learning model that outlines every cell, instead of Fiji. It runs in batch over every image, one tile at a
+time, and needs no Fiji. There is no manual review step in it: use it to get fast automated counts, and compare
+them with your reviewed Fiji counts (the notebook's section 8) before trusting it for a project.
+
+**Set up once** (it needs its own environment, because micro-SAM brings PyTorch):
+
+1. Install [Miniforge](https://conda-forge.org/download/) if you do not have conda.
+2. In a terminal, in the `rbpms-count` folder: `conda env create -f environment-microsam.yml`
+   (with an NVIDIA GPU, first uncomment the `pytorch` line in that file; see its comments).
+3. Make it a notebook kernel: `conda activate rbpms-microsam`, then
+   `python -m ipykernel install --user --name rbpms-microsam`.
+4. In JupyterLab or VS Code, open `microsam_count.ipynb` and choose the **rbpms-microsam** kernel.
+
+**Every time:** edit the Settings box, run the boxes from top to bottom. Run the **pilot tile** box first and look at
+it: magenta outlines are counted, cyan ones were found but are outside the size limits (`MIN_DIAMETER_UM`,
+`MAX_DIAMETER_UM`). Then run the batch. It saves every tile as it goes, so you can stop and start again.
+
+- Images: the same `data/<retina>/` folders. TIFFs are read directly; `.czi`, `.nd2` and `.lif` are read with
+  `bioio` (in the environment), or point `DATA_FOLDER` at `output/normalized` from the Fiji notebook.
+- Results go to `output-microsam/<model>_<engine>/` (never uploaded): `counts/image_counts.csv` (one row per image),
+  `results/` (per image, retina and animal, plus figures), and per tile `cells/*.csv`, `labels/*.tif` and
+  `overlays/*.jpg`.
+- Changing the model, engine, tile size or size limits needs a new `OUTPUT_FOLDER`; the notebook refuses to mix
+  tiles counted with different settings.
+- Without a GPU it is slow. Use `MODEL = "hvit_t_cells"` and `DOWNSAMPLE = 2` on a laptop, or run big batches on
+  HPC3: `python scripts/microsam_batch.py run --data <images> --output <folder>`.
+
+---
+
 ## Something went wrong?
 
 | Problem | What to do |
@@ -307,12 +340,16 @@ Run the automated test suite with fake inputs only (no real lab images):
 python -m unittest discover -s tests -v
 ```
 
-`test_tiling.py` and `test_ledger.py` run in pure Python without Fiji. `test_pipeline_fiji.py` generates synthetic multi-channel TIFFs and non-TIFF `.ics` images in a temporary directory and runs the full normalize-tile-count-review-fold pipeline in headless Fiji when Fiji is installed (set `RBPMS_TEST_FIJI=1` to fail if Fiji is missing).
+`test_tiling.py` and `test_ledger.py` run in pure Python without Fiji. `test_microsam_batch.py` checks the
+micro-SAM batch (tiling, cells on tile borders, size limits, resuming) with a stand-in segmenter, so it needs
+numpy and tifffile but not micro-SAM or PyTorch. `test_pipeline_fiji.py` generates synthetic multi-channel TIFFs and non-TIFF `.ics` images in a temporary directory and runs the full normalize-tile-count-review-fold pipeline in headless Fiji when Fiji is installed (set `RBPMS_TEST_FIJI=1` to fail if Fiji is missing).
 
 ```
 rbpms_count.ipynb              the notebook (inspect, steps 1, 2 and 3)
+microsam_count.ipynb           micro-SAM batch counting, tile by tile (experimental, own environment)
 scripts/rbpms.py               finds Fiji, surveys inputs, runs counts, folds ledgers
 scripts/tiling.py              tile grid geometry, core partition, auto/manual count folding
+scripts/microsam_batch.py      micro-SAM batch run: read planes, tile, segment, count, fold
 scripts/count_rgc.groovy       Bio-Formats inspection/normalization and SimpleRGC tile counting
 scripts/review_counts.groovy   the review tool installed into Fiji
 tests/                         unit, ledger, and synthetic Fiji end-to-end tests

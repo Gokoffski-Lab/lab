@@ -2,7 +2,7 @@
 
 **Owner:** @winstonaluk · **Projects:** WET-Rat, WET-Pig, DOD (flatmount RBPMS) ·
 **Code:** [`analysis/rbpms-count/`](https://github.com/Gokoffski-Lab/lab/tree/main/analysis/rbpms-count) ·
-**Last verified:** 2026-11-25
+**Last verified:** 2026-12-01
 
 ## What it produces
 Turns retinal flat-mount images (`.czi`, `.lif`, `.nd2`, `.tif`, and other Bio-Formats containers) in `data/<retina>/` into per-image and per-animal RGC counts, densities, and QC figures in `output/results/`. Non-TIFF inputs are normalized into single-channel 2D `.tif` files, large images are tiled into smaller `.tif` segments with non-overlapping cores, each tile is counted with the Simple RGC method, and tile results fold back into one unified record per original image.
@@ -37,6 +37,24 @@ Turns retinal flat-mount images (`.czi`, `.lif`, `.nd2`, `.tif`, and other Bio-F
 - In Step 1, check `output/counts/images.csv` for non-empty `problem` rows and check the overview `.jpg` (magenta outlines are counted, cyan outlines were rejected for low contrast).
 - Automated tests use synthetic images only (`python -m unittest discover -s analysis/rbpms-count/tests -v` runs unit and ledger checks anywhere, and exercises full normalize, tile, count, resume, and simulated review in headless Fiji when Fiji is installed).
 - Real `.czi`, `.lif`, and `.nd2` datasets on CRSP are validated separately against lab images because proprietary microscope binaries are not synthesized in CI.
+
+## micro-SAM batch counting (experimental)
+`microsam_count.ipynb` counts the same `data/<retina>/` images with [micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for Microscopy 2) instead of Fiji. It runs in its own conda environment (`environment-microsam.yml`, PyTorch included) and has no manual review step.
+
+1. **Images** (`microsam_batch.survey`): reads TIFF headers with `tifffile` (other formats with `bioio`, or use the Fiji pipeline's `output/normalized/` TIFFs), and lists size, channels, `um_per_px` and planned tiles.
+2. **Pilot tile** (`microsam_batch.pilot`): counts the tile with the most stain in one image and shows it, to tune `MIN_DIAMETER_UM` / `MAX_DIAMETER_UM`, `ENGINE` and `DOWNSAMPLE` before the batch.
+3. **Batch** (`microsam_batch.run`, or `python scripts/microsam_batch.py run` on HPC3): tiles each image with the same `tiling.py` geometry as the Fiji pipeline (cores cover the image once; margin derived from `MAX_DIAMETER_UM`), contrast-stretches with per-image percentiles, segments each padded window with micro-SAM, and counts objects whose centroid is in the core and whose diameter is within the limits. Each tile is appended to `counts/tiles.csv` as it finishes, so a run resumes where it stopped; changed settings require a new output folder.
+4. **Results and QC**: one row per image in `counts/image_counts.csv` (density only for calibrated images), per-retina and per-animal tables, an object-diameter histogram, flagged tiles (failures, counted cells touching the margin) and a tile gallery.
+5. **Compare**: joins with the Fiji pipeline's `auto_counts.csv` and `manual_counts.csv` by retina and image, and plots micro-SAM against Simple RGC and reviewed counts.
+
+| Artifact | Location | Purpose |
+|---|---|---|
+| Tile ledger, image counts | `output-microsam/<model>_<engine>/counts/tiles.csv`, `image_counts.csv` | resumable per-tile record, one row per image |
+| Per-object table | `output-microsam/<model>_<engine>/cells/<retina>/<tile>.csv` | every segmented object, size, and why it was or was not counted |
+| Labels and overlays | `labels/<retina>/<tile>.tif`, `overlays/<retina>/<tile>.jpg` | counted cells (core-cropped) for napari / Fiji, quick look |
+| Results | `output-microsam/<model>_<engine>/results/` | per image, retina, animal; comparison with Fiji counts; figures |
+
+Tests (`tests/test_microsam_batch.py`) use a stand-in segmenter on synthetic images, so CI needs numpy and tifffile only.
 
 ## Tracking log
 The per-animal log is **not** stored in git (the repo is public). Keep it in a shared folder on CRSP and point the notebook at it with `RBPMS_TRACKING`. `update_log` compares whole counted images against source image series, never tile counts.
