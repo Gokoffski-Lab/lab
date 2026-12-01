@@ -5,5 +5,14 @@ models (GPU), and batch imaging/ephys analysis. CRSP is storage only, so compute
 
 SLURM job templates go in `analysis/hpc3/`.
 
+## Jobs
+| Job | What | Setup and run |
+|---|---|---|
+| `microsam-count/` | micro-SAM RGC counts (rbpms-count) on one GPU, resumable | [README](https://github.com/Gokoffski-Lab/lab/tree/main/analysis/hpc3/microsam-count) |
+
+## Logging in
+`ssh <UCInetID>@hpc3.rcic.uci.edu` (password + Duo). Set up a key once with `ssh-keygen -t ed25519` and
+`ssh-copy-id`, and a `Host hpc3` entry in `~/.ssh/config`. Keep accounts and usernames out of the repo.
+
 !!! note "TODO"
     Add account/allocation info, how to stage data from CRSP, module loads, and a working example job.
