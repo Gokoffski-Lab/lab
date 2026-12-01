@@ -10,7 +10,7 @@ hpc3/
 ├── pose-finetune/       DeepLabCut / Lightning Pose GPU fine-tuning
 └── _common/             module loads, CRSP → scratch staging helpers
 ```
-Jobs call code from elsewhere in the repo (`analysis/sholl/`, `acquisition/behavior-video/analysis/`) instead of copying it.
+Jobs call code from elsewhere in the repo (`analysis/sholl/`, `analysis/behavior-video/`) instead of copying it.
 
 ## Missing code
 Any SLURM scripts you've already written on HPC3 (`~/` on the login node).

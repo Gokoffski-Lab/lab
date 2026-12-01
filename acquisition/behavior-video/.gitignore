@@ -1,32 +1,9 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+# Root .gitignore covers Python caches, venvs and data file types (*.mp4, *.h264, ...).
 build/
 dist/
-
-# Environments
-.venv/
-venv/
-env/
-
-# OS / editor
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
+.mypy_cache/
+.ruff_cache/
 
 # App runtime artifacts (never commit real session data)
-/acquisition/sessions/
-/acquisition/logs/
-*.mp4
-*.h264
-
-# Analysis derived artifacts
-/analysis/cache/
-/analysis/derived/
-/analysis/archive/
-*.parquet.tmp
+/sessions/
+/logs/

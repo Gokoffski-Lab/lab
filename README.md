@@ -16,15 +16,16 @@ pipelines, SOPs and workflow documentation.
 | Folder | What | Status |
 |---|---|---|
 | [`docs/`](docs/) | SOPs, per-assay workflows, setup guides, decisions (MkDocs site) | ✅ |
-| [`shared/`](shared/) | File-naming helpers (Python + MATLAB) and `vocab.json` used by every tool | ✅ |
+| [`shared/`](shared/) | File-naming helpers (Python + MATLAB), `vocab.json`, and the behavior-video data schema | ✅ |
 | [`data-system/`](data-system/) | `lab.db` + dashboard: lives in private `Gokoffski-Lab/internal-dashboard` (pointer README) | 🔒 private |
 | [`acquisition/`](acquisition/) | **Runs at the rig** | |
-| ↳ [`behavior-video/`](acquisition/behavior-video/) | PDCT (Pole Descent Cliff Task) acquisition GUI + DeepLabCut analysis | ✅ |
+| ↳ [`behavior-video/`](acquisition/behavior-video/) | PDCT (Pole Descent Cliff Task) multi-camera acquisition GUI | ✅ |
 | ↳ [`stimuli/web/`](acquisition/stimuli/web/) | iPad rat visual stimulus, live at [`/stimuli/`](https://gokoffski-lab.github.io/lab/stimuli/) | ✅ |
 | ↳ [`stimuli/ptb/`](acquisition/stimuli/ptb/) | Psychtoolbox-3 stimuli for ephys | ⏳ missing code |
 | ↳ [`ephys/`](acquisition/ephys/) | Plexon `.pl2` → `.mat` (summaries missing) | ✅ partial |
 | ↳ [`erg/`](acquisition/erg/) | Celeris/Espion marker-table parsing (fVEP, pERG, PhNR) | ⏳ to build |
 | [`analysis/`](analysis/) | **Runs on recorded data** | |
+| ↳ [`behavior-video/`](analysis/behavior-video/) | PDCT DeepLabCut pipeline: video → `y(t)` descent kinematics | ✅ |
 | ↳ [`rbpms-count/`](analysis/rbpms-count/) | Automated RBPMS⁺ RGC counting (Fiji + notebook) | ✅ |
 | ↳ [`axq/`](analysis/axq/) | Optic nerve CTB axon density (napari, CLI) | 🧪 |
 | ↳ [`clover-warp/`](analysis/clover-warp/) | Clover flatmount reconstruction via angiogram registration | 🧪 |

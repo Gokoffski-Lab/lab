@@ -7,11 +7,11 @@ Read `docs/contributing/monorepo.md` before adding or moving code.
 - `acquisition/<tool>/`: runs at the rig (recording, stimuli, instrument export)
 - `analysis/<tool>/`: runs on recorded data
 - `data-system/`: `lab.db` (SQLite) schema, migrations, Streamlit dashboard
-- `shared/`: naming helpers (Python `labnaming.py`, MATLAB `lab_filename.m` / `lab_eye_code.m`) + `vocab.json`
+- `shared/`: naming helpers (Python `labnaming.py`, MATLAB `lab_filename.m` / `lab_eye_code.m`) + `vocab.json`, and `python/behavior_schema/` (behavior-video data contract)
 - `docs/`: MkDocs site (SOPs, workflows, setup, decisions). `templates/`: new-subproject starters
 
 Each subproject is self-contained: its own README, environment and tests. If a subproject has its own
-`CLAUDE.md` (e.g. `acquisition/behavior-video/`), read it before working there; its rules apply inside that folder.
+`CLAUDE.md` (e.g. `acquisition/behavior-video/`, `analysis/behavior-video/`), read it before working there; its rules apply inside that folder.
 
 ## Hard rules
 - **Public repo:** never commit data (`.pl2 .mat .tif .ims .lif .mp4 .xlsx .db` …), PII, credentials, hostnames/usernames, or unpublished results. Example files use fake IDs (`R000`).
@@ -24,7 +24,7 @@ Each subproject is self-contained: its own README, environment and tests. If a s
 
 ## Commands
 - Naming tests: `cd shared/python && python -m pytest -q`; MATLAB: `runtests('shared/matlab/tests')`
-- Behavior video: see `acquisition/behavior-video/README.md`
+- Behavior video: see `acquisition/behavior-video/README.md` and `analysis/behavior-video/README.md`
 - Docs: `pip install mkdocs-material && mkdocs serve` (build check: `mkdocs build --strict`)
 
 Commit messages start with the subproject: `sholl: …`, `docs: …`.

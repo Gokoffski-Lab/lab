@@ -3,7 +3,7 @@
 ## Imported ✅
 | Source | Now at | Notes |
 |---|---|---|
-| `winstonaluk/dlc-acquisition` | `acquisition/behavior-video/` | full history |
+| `winstonaluk/dlc-acquisition` | `acquisition/behavior-video/` + `analysis/behavior-video/` (schema in `shared/python/behavior_schema/`) | full history |
 | `winstonaluk/fUS_VisualStim` | `acquisition/stimuli/web/` | full history; served at `/stimuli/` |
 | `winstonaluk/ptb-visualstim` | `acquisition/stimuli/ptb/` | README only (script missing) |
 | `Gokoffski-Lab/rbpms-count` (main) | `analysis/rbpms-count/` | **code only**: old repo stays private (history has verified counts). Tracking log now local / CRSP |
