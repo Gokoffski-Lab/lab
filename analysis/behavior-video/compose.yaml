@@ -1,0 +1,47 @@
+# Run the PDCT analysis pipeline in a container. Full guide: docs/setup/docker.md
+#
+#   cd analysis/behavior-video
+#   docker compose run --rm pipeline status
+#   docker compose run --rm pipeline run --from manifest --to qc
+#   docker compose --profile gpu run --rm pipeline-gpu infer        # NVIDIA GPU + Container Toolkit
+#
+# Settings come from your shell or from a .env file next to this one (gitignored):
+#   PDCT_WORK     working folder, mounted at /work. config.toml paths (./archive, ./cache, ./derived)
+#                 are relative to it. Default ./work
+#   PDCT_ARCHIVE  raw video archive, mounted read-only at /work/archive. Default <PDCT_WORK>/archive
+#   PDCT_UID / PDCT_GID   your user and group id (`id -u`, `id -g`) so output files belong to you.
+#   PDCT_IMAGE    image to use, e.g. ghcr.io/gokoffski-lab/pdct-analysis. Default builds locally.
+#
+# To use your own config.toml, put it in the working folder and pass --config /work/config.toml.
+
+x-pipeline: &pipeline
+  user: "${PDCT_UID:-1000}:${PDCT_GID:-1000}"
+  volumes:
+    - "${PDCT_WORK:-./work}:/work"
+    - "${PDCT_ARCHIVE:-./work/archive}:/work/archive:ro"
+
+services:
+  pipeline:
+    <<: *pipeline
+    image: "${PDCT_IMAGE:-pdct-analysis}:cpu"
+    build:
+      context: ../..
+      dockerfile: analysis/behavior-video/Dockerfile
+      target: cpu
+
+  pipeline-gpu:
+    <<: *pipeline
+    profiles: ["gpu"]
+    image: "${PDCT_IMAGE:-pdct-analysis}:gpu"
+    build:
+      context: ../..
+      dockerfile: analysis/behavior-video/Dockerfile
+      target: gpu
+    shm_size: "8gb"          # PyTorch DataLoader workers share memory through /dev/shm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

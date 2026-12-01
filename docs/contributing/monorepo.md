@@ -39,7 +39,7 @@ Status values: 🧪 experimental (may change or be deleted) → ✅ active (othe
 ## 3. Rules that keep it from turning into a junk drawer
 
 1. **Subprojects never import from each other.** If two need the same code, move it to `shared/` in its own pull request.
-   (`behavior-video/shared/schema` is internal to that one subproject, which is fine.)
+   (Example: the behavior-video GUI and its analysis pipeline share `shared/python/behavior_schema`.)
 2. **Names come from `shared/`** (`build_filename` / `lab_filename`), and eye codes are OD/OS/OU.
 3. **No data, no secrets, nothing unpublished**: the repo is public ([decision 0004](../decisions/0004-public-repo.md)).
    CI blocks data file types and files over 5 MB.

@@ -1,0 +1,15 @@
+# Root .gitignore covers Python caches, venvs and data file types (*.h5, *.mp4, ...).
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+
+# Derived artifacts and the local video cache (never commit)
+/cache/
+/derived/
+/archive/
+*.parquet.tmp
+
+# Docker: local working folder and settings for compose.yaml
+/work/
+.env
