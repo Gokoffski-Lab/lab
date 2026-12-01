@@ -23,7 +23,7 @@ OUTPUT=${2:?usage: sbatch -A <account> job.sbatch <images folder> <output folder
 MODEL=${MODEL:-hvit_b_cells}          # override with: MODEL=hvit_l_cells sbatch ...
 ENGINE=${ENGINE:-ais}
 TILE_PX=${TILE_PX:-2048}
-CONDA=${CONDA:-/pub/$USER/miniforge3}  # where Miniforge is installed
+CONDA=${CONDA:-$HOME/miniforge3}       # where Miniforge is installed
 ENV=${ENV:-rbpms-microsam}
 
 REPO=$(git -C "${SLURM_SUBMIT_DIR:-.}" rev-parse --show-toplevel)

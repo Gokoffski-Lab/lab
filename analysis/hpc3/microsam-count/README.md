@@ -8,27 +8,31 @@ behaviour as the notebook. Do the pilot tile and the results/QC sections in the 
 **Out:** `<output>/counts/image_counts.csv`, per-tile `cells/`, `labels/`, `overlays/` (see the rbpms-count README).
 
 ## One-time setup (login node)
-1. Miniforge in `/pub/$USER/miniforge3` (`bash Miniforge3-Linux-x86_64.sh -b -p /pub/$USER/miniforge3`).
-2. Clone this repo into `/pub/$USER/lab`.
-3. Create the environment with the CUDA build of PyTorch (login nodes have no GPU, hence the override):
+1. Miniforge in your home folder: `bash Miniforge3-Linux-x86_64.sh -b -p ~/miniforge3` (about 15 GB of the
+   50 GB home quota with this environment). Installing it on `/pub` (BeeGFS) is not recommended: the installer's
+   many small-file writes stalled there and overloaded the login node.
+2. Clone this repo into `~/lab`.
+3. Create the environment with the CUDA build of PyTorch. Login nodes have no GPU, so tell conda to pretend:
+   copy `analysis/rbpms-count/environment-microsam.yml` to e.g. `~/setup/environment-microsam-gpu.yml`,
+   uncomment its `pytorch=*=cuda*` and `cuda-version=12` lines, then
    ```bash
-   cd /pub/$USER/lab/analysis/rbpms-count
-   CONDA_OVERRIDE_CUDA=12.4 /pub/$USER/miniforge3/bin/mamba env create -f environment-microsam.yml "pytorch=*=cuda*"
+   CONDA_OVERRIDE_CUDA=12.4 ~/miniforge3/bin/mamba env create -f ~/setup/environment-microsam-gpu.yml
    ```
-4. Download the model weights on the login node (GPU nodes have no internet):
+4. Download the model weights on the login node (GPU nodes have no internet); they go to `~/.cache/micro_sam`:
    ```bash
-   /pub/$USER/miniforge3/envs/rbpms-microsam/bin/python -c "import sys; sys.path.insert(0,'scripts'); \
+   cd ~/lab/analysis/rbpms-count
+   ~/miniforge3/envs/rbpms-microsam/bin/python -c "import sys; sys.path.insert(0,'scripts'); \
      import microsam_batch as mb; [mb.load_segmenter(mb.Settings(model=m, device='cpu')) for m in ('hvit_t_cells','hvit_b_cells')]"
    ```
 
 ## Run
 ```bash
-cd /pub/$USER/lab
+cd ~/lab
 export LAB_GPU_ACCOUNT=<lab GPU account>     # `sbank balance statement -u $USER`; never commit it
 sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais
 squeue -u $USER                               # watch it; the log is microsam-count-<jobid>.log
 ```
-`MODEL`, `ENGINE`, `TILE_PX`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
+Keep images and output on `/pub`, not in home. `MODEL`, `ENGINE`, `TILE_PX`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
 If the job runs out of time, submit the same command again: finished tiles are skipped.
 A new model or engine needs a new output folder.
 
