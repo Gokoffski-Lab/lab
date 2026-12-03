@@ -116,3 +116,25 @@ def curved(axons: Axons, autofluor: float = 20.0, seed: int = 42, bend: float = 
             data[z][mask] += autofluor
     data = np.round(data + _noise(data.shape, seed)).astype(np.float32)
     return Image(data, (1.0, 1.0), "synth_curved")
+
+
+def touching(img: Image) -> Image:
+    """The curved nerve with tissue touching it: a broad autofluorescent blob on one side and a
+    second, fainter nerve-like strip running into it from the other side of the bend. Both join the
+    Otsu outline, as on real nerves that need a hand-drawn guide."""
+    from axq.tools.axon_density.straighten import nerve_mask
+
+    d = img.data.copy()
+    h, w = d.shape[1:]
+    yy, xx = np.mgrid[:h, :w]
+    m = nerve_mask(d.mean(0), 5)
+    cx = int(0.7 * w)
+    top = np.flatnonzero(m[:, cx]).min()
+    blob = ((xx - cx) / 260) ** 2 + ((yy - (top - 200)) / 220) ** 2 < 1
+    cx2 = int(0.3 * w)
+    top2 = np.flatnonzero(m[:, cx2]).min()
+    strip = (np.abs(xx - cx2 - (yy - top2) * 0.6) < 70) & (yy < top2 + 10)
+    for z in NERVE_SLICES:
+        d[z][blob] += 25
+        d[z][strip] += 18
+    return Image(d, img.um_per_px, "synth_touching")

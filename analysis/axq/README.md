@@ -23,7 +23,7 @@ After editing `environment.yml`, run `conda env update -f environment.yml --prun
 3. Click **Run**. Results go to a run folder. The metrics appear in the panel along with a plot of signal and axon counts against distance, and the counted axons are added as a points layer so you can check each one.
 
 When Suggest goes wrong:
-- **The nerve outline swallows neighbouring tissue or a second nerve.** Add a Shapes layer on the raw image, draw a path with a few clicks along the nerve, eye end first. Pick that layer as **centerline guide** and Suggest again.
+- **The nerve outline swallows neighbouring tissue or a second nerve.** `refine` (on by default) re-centres the centerline where the outline is wider than the nerve, so try that first. If the centerline still leaves the nerve, set `outline` to `microsam` (see below) and Suggest again. As a last resort, add a Shapes layer on the raw image, draw a path with a few clicks along the nerve, eye end first, pick that layer as **centerline guide** and Suggest again.
 - **The eye end is on the wrong side.** Tick `flip_direction` and Suggest again.
 
 **Command line**
@@ -41,6 +41,18 @@ Also available:
 - `--hints guide.zip`: a RoiSet holding a Fiji segmented line along the nerve, used as the centerline guide.
 - `--um-per-px 0.624`: for TIFFs without calibration. Fiji's Straighten output loses it, and axq warns when it is missing.
 - `--set z=auto`: chooses slices per position, for nerves that are not flat in z. The default `z=pre` is the v2 macro rule.
+
+## Finding and straightening the nerve
+Suggest replaces the hand-drawn Segmented Line + Straighten step in three stages:
+1. **Outline.** Otsu on the log of the mean projection. It keeps the dim distal nerve, but anything else brighter than empty background (tissue, a second nerve) that touches the nerve joins the outline.
+2. **Centerline.** The longest path through the outline's skeleton, smoothed into a spline.
+3. **Refine** (`refine=True`). The nerve is a tube of slowly changing width. Wherever the outline is more than 12% wider than the nerve's median width, the edge that jumps away from its own trend is ignored, and the centre is put half a nerve width from the other edge. This repeats up to 3 times. The straightened image then spans only the nerve, not what touches it.
+
+**micro-SAM outline (optional, `outline=microsam`).** Segment Anything for Microscopy ([micro-sam](https://github.com/computational-cell-analytics/micro-sam), v2) redraws the outline. It needs no training: the refined centerline prompts it, in overlapping pieces along the nerve. Each piece gets a box, positive points on the centerline, and negative points on the tissue that refine rejected. The centerline is then rebuilt on the new outline. Install it into the axq env with `conda install -c conda-forge micro_sam` (CPU works, at about 1024 px it takes seconds per nerve). The model is `sam_model` (default `hvit_t`, the base SAM2 weights; downloaded on first use). Status: the prompting is tested with a stand-in segmenter only. It has not yet been run on real nerves.
+
+Why not other methods:
+- **Cellpose / micro-SAM automatic (AIS) modes** are trained for cells and nuclei. A whole nerve is one object thousands of pixels long, so prompted SAM fits better than automatic instance segmentation.
+- **A trained U-Net / nnU-Net** would be the most robust outline, but needs a few dozen hand-drawn nerve masks first. The masks Suggest writes, after a human fixes them, could become that training set later.
 
 ## Run folder (same for every tool)
 `runs/<tool>/<image>_<timestamp>/`
@@ -81,7 +93,7 @@ Once installed, it shows up in `axq list`, in `axq run`, and in the napari panel
 ## Layout
 ```
 src/axq/core/            Image, Shape (+ ImageJ RoiSet I/O), thresholds, run folders, tool registry
-src/axq/tools/axon_density/  measure.py (port of the v2 macro), count.py (axon crossings), straighten.py (auto centerline)
+src/axq/tools/axon_density/  measure.py (port of the v2 macro), count.py (axon crossings), straighten.py (auto centerline + refine), outline_sam.py (optional micro-SAM outline)
 src/axq/napari_plugin/   the Quantify panel; holds no analysis
 src/axq/cli.py
 tests/synth/             synthetic nerves with known regeneration (straight and curved)
@@ -95,11 +107,12 @@ The project website lives on the `gh-pages` branch.
 Synthetic nerves (automated tests):
 - The Python port matches the v2 Fiji macro to within 0.01 percentage points (`z=pre`), and matches the known regeneration within 3 points.
 - Curved nerve: crush within 25 µm of truth, and post-crush values within 3 points of the straight nerve, both automatically and from a rough 300 µm-spaced guide.
+- Nerve touching tissue (a blob on one side and a second strip on the other, `nerve.touching`): plain Otsu is off by about 8 points at 1000 µm; with `refine` every distance is within 3 points of the clean nerve, and the clean nerve's values move by less than 1.5 points.
 - A nerve that is not flat in z gives the known values with `z=auto` (per position). The default v2 Pre-line rule undercounts it. On real nerves `z=auto` adds a distal level of 2-10% of unknown source, so it is opt-in.
 
 Real nerves (7 CZIs plus one hand-straightened TIFF; visual QC with `tests/qc_real.py`, no ground truth yet):
 - The nerve outline (Otsu on the log mean projection) covers the dim distal nerve. The centerline follows straight, S-shaped and U-shaped nerves without folding.
-- Needs a guide: nerves touching other tissue or a second nerve (nerve B, nerve C).
+- Needed a guide before `refine`: nerves touching other tissue or a second nerve (nerve B, nerve C). Re-check these with `refine` and with `outline=microsam`.
 - The crush suggestion still needs a human check. Some nerves have more than one candidate band (nerve D). On a nerve labelled along its whole length (nerve F), the true crush is unclear.
 - Open methods question: on nerves with strong tissue autofluorescence (nerve E), the background measured outside the nerve leaves tissue signal counted as axons.
 - **Before relying on numbers**, compare against hand-annotated v2 runs (RoiSet.zip) on a few nerves.

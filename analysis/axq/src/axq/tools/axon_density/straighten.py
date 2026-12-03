@@ -102,7 +102,7 @@ def _densify(xy: np.ndarray) -> np.ndarray:
     return np.stack([np.interp(t, s, xy[:, 0]), np.interp(t, s, xy[:, 1])], -1)
 
 
-def _extend_to_mask_edge(pts: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def _extend_to_mask_edge(pts: np.ndarray, mask: np.ndarray, k: int = 20) -> np.ndarray:
     """Skeletons stop about one half-width short of each end; continue along the end tangent to the mask edge."""
     h, w = mask.shape
 
@@ -118,7 +118,7 @@ def _extend_to_mask_edge(pts: np.ndarray, mask: np.ndarray) -> np.ndarray:
             p = p + d
         return out
 
-    k = min(20, len(pts) - 1)
+    k = min(k, len(pts) - 1)
     head = grow(pts[0], pts[k])[::-1]
     tail = grow(pts[-1], pts[-1 - k])
     return np.vstack([np.array(head).reshape(-1, 2), pts, np.array(tail).reshape(-1, 2)])
@@ -134,6 +134,122 @@ def resample(stack: np.ndarray, pts: np.ndarray, normals: np.ndarray, half: int,
     )
 
 
+def refine_centerline(
+    mask: np.ndarray, pts: np.ndarray, normals: np.ndarray, iters: int = 3, wide: float = 1.12
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Re-centre the centerline on the nerve where the outline has swallowed neighbouring tissue.
+
+    The nerve is a tube of slowly changing width. Wherever the outline is much wider than that (tissue, a
+    second nerve or debris touching one side), the edge that jumps away from its own trend is ignored and
+    the centre is placed half a nerve width from the other edge. Positions where both edges jump are
+    interpolated. Returns new points and normals, and per position the nerve's half-extent above and
+    below the centerline (in px, along the normal) for building a clean straightened outline.
+    """
+    r0 = float(np.median(ndi.distance_transform_edt(mask)[_rc(pts, mask.shape)]))
+    for _ in range(iters):
+        half = int(np.ceil(4 * r0))
+        sm = resample(mask[None].astype(np.float32), pts, normals, half, order=0)[0] > 0.5
+        top, bot = _run_edges(sm, half)  # offsets (px) of the nerve edges, top < 0 < bot
+        width = bot - top
+        w0 = float(np.median(width[np.isfinite(width)]))
+        too_wide = ~(width <= wide * w0)
+        # edge trends from the positions where the outline has the nerve's own width only
+        win = max(5, int(6 * r0)) | 1
+        t_trend = _robust_trend(np.where(too_wide, np.nan, top), win)
+        b_trend = _robust_trend(np.where(too_wide, np.nan, bot), win)
+        bad_t = ~np.isfinite(top) | (top <= -half) | (np.abs(top - t_trend) > 0.15 * w0)
+        bad_b = ~np.isfinite(bot) | (bot >= half) | (np.abs(bot - b_trend) > 0.15 * w0)
+        # only distrust an edge when the outline is actually too wide there
+        bad_t &= too_wide | ~np.isfinite(top)
+        bad_b &= too_wide | ~np.isfinite(bot)
+        both = too_wide & ~bad_t & ~bad_b  # wide but neither edge stands out: trust the trends
+        top = np.where(both, t_trend, top)
+        bot = np.where(both, b_trend, bot)
+        centre = np.full(len(pts), np.nan)
+        ok = ~bad_t & ~bad_b
+        centre[ok] = (top[ok] + bot[ok]) / 2
+        only_b = bad_t & ~bad_b
+        centre[only_b] = bot[only_b] - w0 / 2
+        only_t = bad_b & ~bad_t
+        centre[only_t] = top[only_t] + w0 / 2
+        idx = np.arange(len(pts))
+        tip = int(r0)  # the rounded or cut nerve ends are no guide to the centre
+        centre[:tip] = np.nan
+        centre[len(centre) - tip :] = np.nan
+        good = np.isfinite(centre)
+        if good.sum() < 2:
+            break
+        centre = np.interp(idx, idx[good], centre[good])
+        centre = ndi.gaussian_filter1d(centre, sigma=max(r0, 1), mode="nearest")
+        pts, normals = _arc_resample(pts + centre[:, None] * normals)
+        if np.abs(centre).max() < 1:
+            break
+    half = int(np.ceil(4 * r0))
+    sm = resample(mask[None].astype(np.float32), pts, normals, half, order=0)[0] > 0.5
+    top, bot = _run_edges(sm, half)
+    w0 = float(np.nanmedian(bot - top))
+    # clean extents: the measured edge where it follows the nerve, else half a nerve width from the centre
+    up = np.where(np.isfinite(top) & (top > -half) & (-top < 0.5 * wide * w0), -top, w0 / 2)
+    down = np.where(np.isfinite(bot) & (bot < half) & (bot < 0.5 * wide * w0), bot, w0 / 2)
+    return pts, normals, ndi.median_filter(up, max(5, int(2 * r0)) | 1), ndi.median_filter(down, max(5, int(2 * r0)) | 1)
+
+
+def _rc(pts: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
+    return (
+        np.clip(np.round(pts[:, 1]).astype(int), 0, shape[0] - 1),
+        np.clip(np.round(pts[:, 0]).astype(int), 0, shape[1] - 1),
+    )
+
+
+def _run_edges(sm: np.ndarray, half: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per column of a straightened mask [2*half+1, n]: offsets of the first background pixel above and
+    below the mask run through the centre row (nan where the centre row is outside the mask)."""
+    n = sm.shape[1]
+    top = np.full(n, np.nan)
+    bot = np.full(n, np.nan)
+    c = half
+    for j in range(n):
+        col = sm[:, j]
+        if not col[c]:
+            hits = np.flatnonzero(col)
+            if hits.size == 0 or np.abs(hits - c).min() > 3:
+                continue
+            k = hits[np.argmin(np.abs(hits - c))]
+        else:
+            k = c
+        up = np.flatnonzero(~col[:k])
+        dn = np.flatnonzero(~col[k:])
+        top[j] = (up[-1] + 1 if up.size else 0) - c
+        bot[j] = (k + dn[0] if dn.size else len(col)) - c
+    return top, bot
+
+
+def _robust_trend(v: np.ndarray, win: int) -> np.ndarray:
+    idx = np.arange(len(v))
+    good = np.isfinite(v)
+    if good.sum() < 2:
+        return v
+    filled = np.interp(idx, idx[good], v[good])
+    return ndi.median_filter(filled, size=min(win, len(v) | 1), mode="nearest")
+
+
+def _arc_resample(path: np.ndarray, step_px: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    seg = np.hypot(*np.diff(path, axis=0).T)
+    s = np.concatenate([[0], np.cumsum(seg)])
+    t = np.arange(0, s[-1], step_px)
+    pts = np.stack([np.interp(t, s, path[:, 0]), np.interp(t, s, path[:, 1])], -1)
+    tan = np.gradient(pts, axis=0)
+    tan /= np.linalg.norm(tan, axis=1, keepdims=True)
+    return pts, np.stack([-tan[:, 1], tan[:, 0]], -1)
+
+
+def segmenter(p):
+    """The micro-SAM segmenter for outline="microsam" (tests replace this with a stand-in)."""
+    from .outline_sam import microsam_segmenter
+
+    return microsam_segmenter(p.sam_model)
+
+
 def suggest(img: Image, p, hints: list[Shape] | None = None) -> tuple[Image, list[Shape]]:
     """hints: an optional polyline (any name; "Centerline" preferred) drawn roughly along the nerve on the raw
     image. Use it when the automatic outline merges the nerve with neighbouring tissue or a second nerve."""
@@ -146,15 +262,26 @@ def suggest(img: Image, p, hints: list[Shape] | None = None) -> tuple[Image, lis
     if p.straighten:
         mask = nerve_mask(proj, um(p.blur_um))
         pts, normals = centerline(mask, None if guide is None else guide.xy, guide_smooth_px=um(60))
-        along = ndi.distance_transform_edt(mask)[
-            np.clip(np.round(pts[:, 1]).astype(int), 0, mask.shape[0] - 1),
-            np.clip(np.round(pts[:, 0]).astype(int), 0, mask.shape[1] - 1),
-        ]
-        # a guided path may cross tissue merged into the mask; ignore the widest 10% of positions
-        half_nerve = along.max() if guide is None else np.percentile(along, 90)
-        half = int(np.ceil(half_nerve + um(p.margin_um)))
+        if (p.refine or p.outline == "microsam") and guide is None:
+            pts, normals, up, down = refine_centerline(mask, pts, normals)
+            if p.outline == "microsam":
+                from .outline_sam import sam_outline
+
+                mask = sam_outline(proj, mask, pts, normals, up, down, segmenter(p))
+                pts, normals = centerline(mask)
+                pts, normals, up, down = refine_centerline(mask, pts, normals)
+            half = int(np.ceil(np.percentile(np.maximum(up, down), 95) + um(p.margin_um)))
+            rows = np.arange(-half, half + 1)[:, None]
+            smask = (rows >= -up[None]) & (rows < down[None])  # the nerve only, without what touches it
+        else:
+            along = ndi.distance_transform_edt(mask)[_rc(pts, mask.shape)]
+            # a guided path may cross tissue merged into the mask; ignore the widest 10% of positions
+            half_nerve = along.max() if guide is None else np.percentile(along, 90)
+            half = int(np.ceil(half_nerve + um(p.margin_um)))
+            smask = None
         data = resample(img.data, pts, normals, half)
-        smask = resample(mask[None].astype(np.float32), pts, normals, half, order=0)[0] > 0.5
+        if smask is None:
+            smask = resample(mask[None].astype(np.float32), pts, normals, half, order=0)[0] > 0.5
         valid = ~np.isnan(data).any(axis=0)  # samples that fell outside the raw image
         data = np.where(np.isnan(data), np.nanmedian(data), data)
     else:
