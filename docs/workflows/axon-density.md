@@ -15,7 +15,9 @@ Successor to AxonQuantifier (Peng et al. 2023).
 ## Steps
 1. `napari` → open the stack → **Plugins › axq quantification › Quantify**.
 2. **Suggest**: the nerve is found and straightened, and the Crush / Pre / Background / distance lines are proposed.
-3. Check and adjust the lines. If the outline swallows neighbouring tissue, draw a centerline guide.
+3. Check and adjust the lines. If the outline swallows neighbouring tissue, `refine` (on by default) re-centres
+   the centerline. If it still leaves the nerve, set `outline` to `microsam` and Suggest again, and draw a
+   centerline guide only if that fails too.
 4. **Run**, then check the counted-axon points layer.
 
 Command-line equivalents and known limitations: see the subproject README.
