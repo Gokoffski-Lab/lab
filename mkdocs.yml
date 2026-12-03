@@ -47,6 +47,7 @@ nav:
       - New workflow template: workflows/_template.md
   - Setup:
       - PTB-3 on Apple Silicon: setup/ptb3-apple-silicon.md
+      - Basler / pylon: setup/basler-pylon.md
       - Blackfly S / Spinnaker: setup/blackfly-spinnaker.md
       - UCI HPC3: setup/hpc3.md
   - Decisions:

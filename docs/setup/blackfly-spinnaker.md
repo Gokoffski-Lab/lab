@@ -1,6 +1,7 @@
 # Blackfly S GigE / Spinnaker
 
-Used by the PDCT acquisition GUI ([Behavior video](../workflows/behavior-video-pdct.md)).
+Used by the PDCT acquisition GUI ([Behavior video](../workflows/behavior-video-pdct.md)). Basler is now the default camera; use this page for FLIR cameras
+(`backend = "spinnaker"` in `config.toml`). See [Basler / pylon](basler-pylon.md).
 
 - Camera settings live in the camera's onboard **UserSet1**, set up in SpinView.
 - PySpin (Python bindings) is installed from the Spinnaker SDK download, matching your Python version and OS. It isn't on PyPI.

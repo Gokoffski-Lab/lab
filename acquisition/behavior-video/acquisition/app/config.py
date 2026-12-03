@@ -21,6 +21,7 @@ class CameraConfig:
     serial: str
     name: str
     user_set: str
+    backend: str  # "basler" (pypylon) or "spinnaker" (PySpin); see app/camera_factory.py
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,8 @@ class AppConfig:
     log_level: str
 
 
+CAMERA_BACKENDS = ("basler", "spinnaker")
+
 _REQUIRED_TOP_LEVEL = (
     "app",
     "cameras",
@@ -119,9 +122,17 @@ def load_config(path: str | Path) -> AppConfig:
         raise ConfigError(f"{path}: [[cameras]] must list at least one camera")
 
     cameras = tuple(
-        CameraConfig(serial=c["serial"], name=c["name"], user_set=c["user_set"])
+        CameraConfig(
+            serial=c["serial"], name=c["name"], user_set=c["user_set"], backend=c["backend"]
+        )
         for c in raw["cameras"]
     )
+    for cam in cameras:
+        if cam.backend not in CAMERA_BACKENDS:
+            raise ConfigError(
+                f"{path}: camera {cam.name!r} has backend {cam.backend!r}; "
+                f"expected one of {CAMERA_BACKENDS}"
+            )
 
     return AppConfig(
         version=raw["app"]["version"],
