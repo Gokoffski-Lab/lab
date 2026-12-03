@@ -8,7 +8,7 @@ session — treat everything here as standing rules unless I say otherwise in ch
 ## What this is
 
 A multi-camera behavioral video acquisition application for a rodent
-neuroscience lab. Replaces vendor capture tooling (SpinView) which requires
+neuroscience lab. Replaces vendor capture tooling (pylon Viewer / SpinView) which requires
 manual start/stop and post-hoc association of video files with animal metadata.
 This app binds metadata at write time and reduces per-trial interaction to a
 single keypress.
@@ -26,8 +26,9 @@ Current paradigm: **PDCT**. The architecture must accommodate future paradigms
 | **DeepLabCut / DLC** | Markerless pose-estimation framework. Consumes our video offline. |
 | **DLC-Live** | Real-time DLC inference. Not implemented yet; interface stubbed only. |
 | **Anipose** | Multi-camera 3D triangulation built on DLC. Future downstream consumer. |
-| **Spinnaker / PySpin** | Teledyne FLIR camera SDK and its Python bindings. |
-| **UserSet** | Camera-onboard settings profile. We use `UserSet1`, configured in SpinView. |
+| **pylon / pypylon** | Basler camera SDK and its Python bindings (PyPI). Current rig cameras. |
+| **Spinnaker / PySpin** | Teledyne FLIR camera SDK and its Python bindings. Kept for FLIR cameras. |
+| **UserSet** | Camera-onboard settings profile. We use `UserSet1`, configured in pylon Viewer (Basler) or SpinView (FLIR). |
 | **Chunk data** | Per-frame metadata (hardware timestamp, frame ID) embedded by the camera. |
 
 ## Domain context
@@ -56,12 +57,14 @@ Graphics 630 · 500 GB total · Windows.
 - HD 630 **does** have Quick Sync fixed-function H.264/HEVC encode. Use it.
 - 500 GB is a real constraint. Disk management is a feature, not an afterthought.
 
-**Camera:** one Teledyne FLIR machine vision camera, 720p60, global shutter, via
-Spinnaker/PySpin. Two more views (lateral, top-down) come later.
+**Cameras:** Basler machine vision cameras via pylon/pypylon (720p60, global
+shutter). The Teledyne FLIR / Spinnaker backend stays supported. The vendor is
+chosen per camera with `backend` in `[[cameras]]`, so one rig can mix both.
+Two more views (lateral, top-down) come later.
 
 ## Stack
 
-Python 3.10+ · PySide6 (LGPL — **not PyQt5**) · PySpin · FFmpeg via subprocess
+Python 3.10+ · PySide6 (LGPL — **not PyQt5**) · pypylon (Basler) and PySpin (FLIR) · FFmpeg via subprocess
 (`h264_qsv`, fallback `libx264`).
 
 ## Architecture invariants
@@ -71,10 +74,11 @@ Do not violate these. If a request seems to require breaking one, stop and ask.
 1. **N-camera by construction.** Cameras come from a config list, currently one
    entry. No single-camera assumptions anywhere.
 2. **Mock backend is first-class.** `CameraBackend` is abstract with
-   `SpinnakerCamera` and `MockCamera` implementations. The whole app must run and
+   `BaslerCamera`, `SpinnakerCamera` and `MockCamera` implementations, built by
+   `app/camera_factory.py` from each camera's `backend` key. The whole app must run and
    all tests must pass with zero hardware attached.
-3. **Capture never blocks.** One capture thread per camera using Spinnaker's
-   image event handler (not polling) → bounded queue → separate writer thread
+3. **Capture never blocks.** One capture thread per camera using the SDK's
+   image event handler (pylon `ImageEventHandler` / Spinnaker `ImageEventHandler`, not polling) → bounded queue → separate writer thread
    piping to FFmpeg. On queue-full: drop frame, increment counter, log. Never block.
 4. **Recording integrity is independent of everything else.** The GUI thread and
    any pose component can fail without affecting the recording.
@@ -83,7 +87,7 @@ Do not violate these. If a request seems to require breaking one, stop and ask.
 6. **Hardware timestamps only.** Chunk data timestamps + frame IDs to a per-trial
    CSV sidecar. Never substitute host wall-clock arrival time.
 7. **No camera configuration UI.** Exposure/gain/ROI/gamma/trigger are set in
-   SpinView and saved to `UserSet1`. App calls `UserSetLoad` at startup, verifies,
+   pylon Viewer (Basler) or SpinView (FLIR) and saved to `UserSet1`. App calls `UserSetLoad` at startup, verifies,
    and logs the result. Never expose these as editable controls.
 8. **Trial stop is a pluggable predicate.** Currently keypress-driven; will become
    pose-driven. Never weld the stop condition into a Qt event handler.
@@ -245,7 +249,7 @@ config.toml
 # run against synthetic frames, no hardware
 python -m app --mock
 
-# run against real camera
+# run against real cameras (vendor per [[cameras]] `backend`)
 python -m app
 
 # tests (must pass with no hardware attached)
@@ -294,3 +298,4 @@ When running headless (`claude -p`) I cannot answer questions. Therefore:
 | A7 | Review screen | Trial table, flag editing, note entry, `other_invalid` reason assignment. Skippable. |
 | A8 | Storage + staging | Free-space indicator, remaining-time estimate, hard block below threshold, staging with checksum verification, confirm-gated purge. |
 | A9 | `SpinnakerCamera` | **Not buildable unattended — requires hardware.** Scaffold the class against `CameraBackend` with `NotImplementedError` bodies and a written plan referencing the PySpin examples. |
+| A10 | `BaslerCamera` | Implemented against `CameraBackend` via pypylon; selected by `backend = "basler"`. Tests run on the pylon camera emulator (`PYLON_CAMEMU`). Hardware checklist in `acquisition/BASLER_PLAN.md`. |

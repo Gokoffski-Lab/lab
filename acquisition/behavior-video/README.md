@@ -12,7 +12,7 @@ the video into `y(t)`, the rat's height on the pole over time.
 ```
 behavior-video/
 ├── shared/schema/   contract between the two apps (session_metadata.json, trials.csv, timestamps)
-├── acquisition/     PySide6 GUI + Spinnaker/PySpin capture   → acquisition/CLAUDE.md
+├── acquisition/     PySide6 GUI + Basler (pypylon) / FLIR (PySpin) capture → acquisition/CLAUDE.md
 ├── analysis/        DeepLabCut 3.0 (PyTorch) pipeline          → analysis/CLAUDE.md
 ├── QUESTIONS.md     open design questions (referenced by TODO(QUESTIONS.md) tags in code)
 └── notes/           record of the initial unattended build (prompt + report)
@@ -27,7 +27,9 @@ pip install -e shared
 pip install -r acquisition/requirements.txt          # acquisition PC
 pip install -r analysis/requirements.txt             # analysis PC; torch from the cu128 index, see analysis/CLAUDE.md
 ```
-PySpin comes from the Teledyne Spinnaker SDK download, not PyPI. All tests run without it (mock camera).
+Basler cameras use pypylon (installed by `requirements.txt`; add the pylon Software Suite for pylon Viewer and the GigE driver).
+FLIR cameras use PySpin, which comes from the Teledyne Spinnaker SDK download, not PyPI.
+Each camera picks its SDK with `backend` in `acquisition/config.toml`. All tests run with no camera attached (mock camera, pylon emulator).
 
 ## Run
 ```bash

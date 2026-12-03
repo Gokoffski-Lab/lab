@@ -1,7 +1,8 @@
 """CLI entry point.
 
     python -m app --mock   # synthetic frames, no hardware
-    python -m app          # real camera via Spinnaker/PySpin
+    python -m app          # real cameras; vendor per [[cameras]] `backend`
+                           # ("basler" = pypylon, "spinnaker" = PySpin)
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use MockCamera instead of SpinnakerCamera. No hardware required.",
+        help="Use MockCamera for every camera instead of the configured backend. No hardware required.",
     )
     parser.add_argument(
         "--config",

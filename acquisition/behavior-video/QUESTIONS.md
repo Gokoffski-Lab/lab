@@ -192,3 +192,24 @@ B7's stages are scaffold-only.
 **Rework if wrong:** low. Wiring `kinematics` into `STAGE_REGISTRY` later
 is additive -- one more `Stage(...)` entry calling into B4's already-tested
 `compute_trial_kinematics()`, not a change to anything already built.
+
+---
+
+## A10 · a10-basler-userset-verification
+
+**File:** `acquisition/acquisition/basler_camera.py`, `load_user_set()`
+
+**Decision faced:** Same open question as A9 for Spinnaker: pylon has no single
+"settings applied correctly" call. Full verification would compare exposure,
+gain, ROI and frame rate against the values saved in UserSet1, which are
+rig-specific.
+
+**Options considered:**
+1. Check that `UserSetLoad` completed, the selector reads back the requested
+   set, and `PixelFormat` is readable; log the key values for the session record.
+2. Also compare against expected values stored in config.toml.
+
+**Chosen:** (1). It catches a missing or unloadable UserSet and records what the
+camera ran with, without adding config keys nobody has filled in yet. Revisit
+(2) once the rig's UserSet1 values are settled.
+
