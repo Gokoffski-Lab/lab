@@ -106,13 +106,24 @@ cells, and a line in `review/log.csv` (reviewer, time spent, cells added, remove
 review layers when you save are not counted, and the log notes how many. Closing the window keeps every saved tile;
 the next start opens the first tile not saved yet. Open a tile again with `--code T0007`.
 
-The first open of a tile takes about half a minute on a laptop while micro-SAM prepares it; it is cached in
-`review/embeddings/`. If the micro-SAM tools fail to start, the window opens without them (Shift-W and painting
+The first open of a tile takes about 40 seconds on a laptop while micro-SAM prepares it (cached in
+`review/embeddings/`, about 250 MB per tile, deleted once the tile is saved; keep them with `--keep-embeddings`). If the micro-SAM tools fail to start, the window opens without them (Shift-W and painting
 still work), or start it that way with `--no-sam`.
 
 If napari cannot open a window at all ("Failed to create context", "Could not initialize GLX"), the computer's
-OpenGL does not work with the conda environment's Qt. This happens on some Linux desktops (Wayland). Review on a
-lab Mac or Windows PC instead, or on an HPC3 Open OnDemand desktop.
+OpenGL does not work with the conda environment's Qt. This happens on some Linux desktops (Wayland). A separate
+pip environment with napari's own Qt works there (tested on Arch Linux, Hyprland, AMD graphics; about 3 GB):
+
+```bash
+python -m venv ~/venvs/rgc-review
+~/venvs/rgc-review/bin/pip install "napari[pyqt6]" tifffile scikit-image scipy magicgui setuptools wheel
+~/venvs/rgc-review/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+SAM2_BUILD_CUDA=0 ~/venvs/rgc-review/bin/pip install --no-build-isolation sam2
+~/venvs/rgc-review/bin/pip install micro_sam
+QT_QPA_PLATFORM=wayland ~/venvs/rgc-review/bin/python scripts/review_napari.py <run> --reviewer <initials>
+```
+
+Otherwise review on a lab Mac or Windows PC, or on an HPC3 Open OnDemand desktop.
 
 ## 4. Counts
 

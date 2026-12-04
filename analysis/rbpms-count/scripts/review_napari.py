@@ -128,18 +128,26 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
     y0, x0, y1, x1 = t["core"]
     viewer.add_shapes([np.array([[y0, x0], [y1, x1]])], shape_type="rectangle", name="counting area",
                       edge_color="white", face_color="transparent", edge_width=3, opacity=0.6)
-    _one_colour(cells, "magenta", contour=1)       # outlines keep touching cells apart
+    _one_colour(cells, "magenta", contour=2)       # outlines keep touching cells apart
     viewer.layers.selection.active = cells
     diam = rv.cell_diameter_px(t["um_per_px"], cells=t["cells"])
     state = {"result": "closed"}
     status = Label(value="")
 
-    def refresh(msg: str = ""):
-        for layer in (cells, *review_layers):
-            layer.refresh()
+    def update_status(msg: str = ""):
         left = sum(len(np.unique(l.data[l.data > 0])) for l in review_layers)
         counted = len(rv.owned(np.asarray(cells.data), t["tile"]))
         status.value = f"{counted} cells counted, {left} objects to review" + (f"\n{msg}" if msg else "")
+
+    def refresh(msg: str = ""):
+        for layer in (cells, *review_layers):
+            layer.refresh()
+        update_status(msg)
+
+    # micro-SAM's commit and napari's brush change the cells layer without our buttons
+    for ev in ("data", "paint", "set_data"):
+        if hasattr(cells.events, ev):
+            getattr(cells.events, ev).connect(lambda e: update_status())
 
     def under_cursor():
         pos = viewer.cursor.position
@@ -186,6 +194,7 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
         refresh("Every remaining review object rejected.")
 
     def save(*_):
+        state["saved"] = True
         left = sum(len(np.unique(l.data[l.data > 0])) for l in review_layers)
         row = rv.save_review(rdir, code, np.asarray(cells.data), args.reviewer, opened, undecided=left)
         refresh(f"Saved: {row['final_cells']} cells ({row['added']} added, {row['removed']} removed).")
@@ -210,11 +219,19 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
         b = PushButton(text=text)
         b.changed.connect(fn)
         widgets.append(b)
-    viewer.window.add_dock_widget(Container(widgets=[status, *widgets]), name="RGC review", area="right")
+    panel = Container(widgets=[status, *widgets])
+    try:                    # a tab beside micro-SAM's panel, so the image keeps room on a laptop screen
+        viewer.window.add_dock_widget(panel, name="RGC review", area="right", tabify=True)
+    except TypeError:
+        viewer.window.add_dock_widget(panel, name="RGC review", area="right")
     for key, fn in (("Shift-A", accept), ("Shift-W", split), ("Shift-X", delete), ("Shift-N", save_next)):
         viewer.bind_key(key, lambda v, fn=fn: fn(), overwrite=True)
     refresh("micro-SAM tools on the left." if sam else "")
     napari.run()
+    emb = rdir / "embeddings" / f"{code}.zarr"
+    if state.get("saved") and not args.keep_embeddings and emb.exists():
+        import shutil                                   # about 250 MB per tile
+        shutil.rmtree(emb, ignore_errors=True)
     return state["result"]
 
 
@@ -230,6 +247,8 @@ def main(argv=None):
     p.add_argument("--sam-tile", type=int, default=1024,
                    help="micro-SAM works on pieces of this size, so small cells keep full resolution")
     p.add_argument("--sam-halo", type=int, default=64)
+    p.add_argument("--keep-embeddings", action="store_true",
+                   help="keep micro-SAM's data for saved tiles (about 250 MB each; reopening is then faster)")
     args = p.parse_args(argv)
     rdir = rv.review_dir(args.run)
     if not (rdir / "queue.csv").exists():
