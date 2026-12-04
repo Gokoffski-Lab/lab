@@ -9,6 +9,8 @@ What the window shows (one 2048 px tile plus its margin):
   cells that will be counted. Starts as micro-SAM's automatic cells. This is what gets saved.
 - **review: clusters** (cyan): objects too large to be one cell, usually touching cells.
 - **review: dim** (yellow): objects fainter than the contrast rule. Real cells or background.
+- **set aside: background** (orange, hidden): objects both too large and too dim, usually
+  background polygons. Not reviewed; tick its eye to see them and Shift-A one back as a cell.
 - **neighbours** (grey, not editable): cells that belong to the next tile, for context.
 - **counting area** (white box): only cells whose centre lies inside it are counted for this
   tile; the next tile counts the rest.
@@ -39,7 +41,8 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import review as rv  # noqa: E402
 
-COLOURS = {"review: clusters": "cyan", "review: dim": "yellow", "neighbours": "gray"}
+COLOURS = {"review: clusters": "cyan", "review: dim": "yellow", "neighbours": "gray",
+           "set aside: background": "orange"}
 
 
 def _one_colour(layer, colour: str, contour: int = 2):
@@ -125,6 +128,9 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
         layer = viewer.add_labels(data.astype(np.uint32), name=name)
         _one_colour(layer, COLOURS[name])
         review_layers.append(layer)
+    bg = viewer.add_labels(np.zeros_like(t["background"]) if again else t["background"].copy(),
+                           name="set aside: background", visible=False)
+    _one_colour(bg, COLOURS["set aside: background"])
     y0, x0, y1, x1 = t["core"]
     viewer.add_shapes([np.array([[y0, x0], [y1, x1]])], shape_type="rectangle", name="counting area",
                       edge_color="white", face_color="transparent", edge_width=3, opacity=0.6)
@@ -140,7 +146,7 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
         status.value = f"{counted} cells counted, {left} objects to review" + (f"\n{msg}" if msg else "")
 
     def refresh(msg: str = ""):
-        for layer in (cells, *review_layers):
+        for layer in (cells, *review_layers, bg):
             layer.refresh()
         update_status(msg)
 
@@ -156,6 +162,10 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
             lid = rv.object_at(layer.data, y, x)
             if lid:
                 return layer, lid
+        if bg.visible:                                 # set-aside objects, only when shown
+            lid = rv.object_at(bg.data, y, x)
+            if lid:
+                return bg, lid
         lid = rv.object_at(cells.data, y, x)
         return (cells, lid) if lid else (None, 0)
 

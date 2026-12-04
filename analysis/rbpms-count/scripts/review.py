@@ -262,8 +262,8 @@ def load_tile(rdir, code: str) -> dict:
     """Everything the review window shows for one tile.
 
     Returns image (uint8), and label images the size of the window:
-    `counted` (counted cells), `clusters` and `dim` (to review), `neighbours` (objects that belong
-    to the next tile, for context), plus `core` = (y0, x0, y1, x1) of the counting area in window
+    `counted` (counted cells), `clusters` and `dim` (to review), `background` (large and dim, set
+    aside), `neighbours` (objects that belong to the next tile, for context), plus `core` = (y0, x0, y1, x1) of the counting area in window
     pixels, `um_per_px`, `queue` (the queue row) and `cells` (the automatic cells table).
     If the tile was saved before, `corrected` holds the saved labels."""
     rdir = Path(rdir)
@@ -281,7 +281,8 @@ def load_tile(rdir, code: str) -> dict:
             status[cid] = c.get("status") or mb.STATUS.get(c.get("reason", ""), "")
     out = {}
     for name, st in (("counted", "counted"), ("clusters", "review_cluster"), ("dim", "review_dim"),
-                     ("neighbours", "neighbour"), ("small", "rejected_small")):
+                     ("neighbours", "neighbour"), ("small", "rejected_small"),
+                     ("background", "rejected_background")):
         lut = np.where(status == st, np.arange(len(status)), 0).astype(np.uint32)
         out[name] = lut[labels]
     t = tile_from_row(q)

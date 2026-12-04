@@ -51,20 +51,24 @@ SURVEY_COLUMNS = ["sample", "image", "file", "series", "reader", "width_px", "he
                   "channels", "z", "dtype", "um_per_px", "tiles", "problem"]
 TILE_COLUMNS = ["sample", "image", "tile", "row", "col", "x0", "y0", "w", "h",
                 "core_x0", "core_y0", "core_x1", "core_y1", "core_px",
-                "cells", "to_review", "segmented", "too_small", "too_large", "dim", "outside_core",
+                "cells", "to_review", "segmented", "too_small", "too_large", "dim", "large_dim",
+                "outside_core",
                 "cut_by_window",
                 "tissue_px", "skipped_empty", "seconds", "um_per_px", "counted_at", "problem"]
 IMAGE_COLUMNS = ["sample", "image", "cells", "tiles", "tiles_done", "core_px", "um_per_px",
                  "area_mm2", "cells_per_mm2", "tissue_mm2", "cells_per_mm2_tissue",
-                 "to_review", "segmented", "too_small", "too_large", "dim",
+                 "to_review", "segmented", "too_small", "too_large", "dim", "large_dim",
                  "cut_by_window", "seconds", "model", "engine", "file", "counted_at"]
 CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "mean_intensity",
                 "background", "contrast", "touches_window", "in_core", "kept", "reason", "status"]
 
 # What happens to each object: counted, sent to review in napari, or left out. Clusters (too
-# large) and dim objects are reviewed by a person; debris (too small) is not.
+# large but bright) and dim objects are reviewed by a person; debris (too small) is not, and
+# neither are objects both too large and too dim: on the first real retina 87% of the "too large"
+# objects were dim polygons over background (median contrast 1.4, 44 um), not touching cells.
 STATUS = {"": "counted", "too_large": "review_cluster", "dim": "review_dim",
-          "too_small": "rejected_small", "outside_core": "neighbour"}
+          "large_dim": "rejected_background", "too_small": "rejected_small",
+          "outside_core": "neighbour"}
 REVIEW_STATUSES = ("review_cluster", "review_dim")
 # Version of the label TIFs. 2 = the whole padded window, every object, label value = the `cell`
 # column of the tile's cells CSV (version 1 held only the counted cells, cropped to the core).
@@ -375,7 +379,7 @@ def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
         elif diam_um[i] < s.min_diameter_um:
             reason = "too_small"
         elif diam_um[i] > s.max_diameter_um:
-            reason = "too_large"
+            reason = "large_dim" if contrast[i] < s.min_contrast else "too_large"
         elif contrast[i] < s.min_contrast:
             reason = "dim"
         else:
@@ -490,7 +494,8 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
                core_px=tile.core_px, um_per_px=um_per_px or "", problem="")
     if win.min() == win.max():                                  # blank (outside the tissue scan)
         z = np.zeros(gray.shape, np.int32)
-        row.update(cells=0, to_review=0, segmented=0, too_small=0, too_large=0, dim=0, outside_core=0,
+        row.update(cells=0, to_review=0, segmented=0, too_small=0, too_large=0, dim=0, large_dim=0,
+                   outside_core=0,
                    cut_by_window=0, tissue_px=0, skipped_empty=True, seconds=round(time.time() - t0, 2))
         return row, [], *_core(tile, gray, z, z), z
 
@@ -506,7 +511,8 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     row.update(cells=int(kept.sum()), segmented=len(cells),
                to_review=sum(c["status"] in REVIEW_STATUSES for c in cells),
                too_small=reasons.count("too_small"), too_large=reasons.count("too_large"),
-               dim=reasons.count("dim"), outside_core=reasons.count("outside_core"),
+               dim=reasons.count("dim"), large_dim=reasons.count("large_dim"),
+               outside_core=reasons.count("outside_core"),
                # tissue = anything above the image's black level (stitched scans pad with exactly that)
                tissue_px=int((_core(tile, win)[0] > bounds[2]).sum()) if len(bounds) > 2 else tile.core_px,
                cut_by_window=cut_by_window(m, kept, tile, img_w, img_h),
@@ -596,7 +602,8 @@ def fold_images(output, survey_rows: Sequence[dict] | None = None, s: Settings |
             tissue_mm2="" if tissue is None else round(tissue, 6),
             cells_per_mm2_tissue="" if not tissue else round(cells / tissue, 1),
             **{c: sum(tiling._as_int(r.get(c)) for r in got)
-               for c in ("to_review", "segmented", "too_small", "too_large", "dim", "cut_by_window")},
+               for c in ("to_review", "segmented", "too_small", "too_large", "dim", "large_dim",
+                         "cut_by_window")},
             seconds=round(sum(tiling._as_float(r["seconds"], 0.0) or 0.0 for r in got), 1),
             model=s.model, engine=s.engine, file=info.get("file", ""),
             counted_at=max(r.get("counted_at", "") for r in got)))

@@ -32,7 +32,9 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
    segmented with micro-SAM. Every object is classified by the tile whose core holds its centroid:
    - `counted`: diameter within `MIN_DIAMETER_UM`–`MAX_DIAMETER_UM` and mean at least `MIN_CONTRAST` (2.5) times the
      local background (20th percentile of blocks about 3 cell diameters wide);
-   - `review_cluster`: too large, usually touching cells; `review_dim`: below the contrast rule;
+   - `review_cluster`: too large but bright, usually touching cells; `review_dim`: below the contrast rule;
+   - `rejected_background`: too large *and* below the contrast rule (87% of the too-large objects on the first real
+     retina: polygons over dim background); hidden in review, can be pulled back;
    - `rejected_small`: debris; `neighbour`: belongs to the next tile.
 
    `labels/<retina>/<tile>.tif` holds every object of the padded window, numbered as `cells/<retina>/<tile>.csv`.

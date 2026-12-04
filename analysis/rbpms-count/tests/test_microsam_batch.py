@@ -257,6 +257,19 @@ class TestContrast(unittest.TestCase):
         _, kept = mb.classify(m, tile, 0.5, mb.Settings(min_contrast=1.0))
         self.assertEqual(kept.tolist(), [True, True])
 
+    def test_large_dim_objects_are_background_not_review(self):
+        win = np.full((200, 200), 30.0)
+        labels = np.zeros((200, 200), np.int32)
+        yy, xx = np.ogrid[:200, :200]
+        bright = (xx - 50) ** 2 + (yy - 50) ** 2 <= 40 ** 2          # 40 um across at 0.5 um/px
+        dim = (xx - 150) ** 2 + (yy - 150) ** 2 <= 40 ** 2
+        labels[bright], win[bright] = 1, 150.0                        # a bright cluster
+        labels[dim], win[dim] = 2, 40.0                               # a dim background polygon
+        m = mb.measure(labels, win, np.full(win.shape, 30.0, np.float32))
+        tile = mb.tiling.plan_tiles(mb.tiling.SourceImage("s", "i", width_px=200, height_px=200), 0)[0]
+        cells, _ = mb.classify(m, tile, 0.5, mb.Settings(max_diameter_um=30, min_contrast=2.5))
+        self.assertEqual([c["status"] for c in cells], ["review_cluster", "rejected_background"])
+
 
 if __name__ == "__main__":
     unittest.main()

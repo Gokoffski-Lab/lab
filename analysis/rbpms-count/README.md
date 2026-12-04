@@ -66,8 +66,9 @@ It picks the tiles, shuffles them, names them `T0001`, `T0002`, ... and copies w
 the lab drive or `scp`). A new round is queued only when you run it again; tiles already queued are not picked twice.
 If the batch ran on another computer, add `--data <images folder here>` so the images are found by name.
 
-Expect a lot to review: on the first full retina (about 22,500 counted cells) micro-SAM flagged about 16,500 clusters
-and 8,500 dim objects. Review a sample (50 tiles a round), not every object.
+Expect a lot to review: on the first full retina (about 22,500 counted cells) micro-SAM found about 16,500 objects too
+large to be one cell, but 87% of them were also too dim (polygons over background), so they are set aside. That
+leaves about 2,200 clusters and 8,500 dim objects. Review a sample (50 tiles a round), not every object.
 
 ## 3. Review in napari
 
@@ -84,6 +85,7 @@ python scripts/review_napari.py output-microsam/<run> --reviewer <your initials>
 | `cells` (`committed_objects` with micro-SAM tools on) | magenta outlines | the cells that will be counted: this is what is saved |
 | `review: clusters` | cyan | objects too large to be one cell, usually touching cells |
 | `review: dim` | yellow | objects fainter than the contrast rule: real cells or background |
+| `set aside: background` | orange, hidden | objects both too large and too dim (usually polygons over background): not reviewed; tick the eye to see them, Shift-A pulls one back as a cell |
 | `neighbours` | grey outlines | cells that belong to the next tile, for context (not editable) |
 | `counting area` | white box | only cells whose centre is inside are counted for this tile |
 
@@ -142,7 +144,7 @@ Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:
 |---|---|
 | `counts/image_counts.csv` | automatic count per image (cells, tissue area, cells/mm², objects to review) |
 | `counts/tiles.csv` | one row per tile |
-| `cells/<retina>/<tile>.csv` | every object: size, brightness, contrast and `status` (counted, review_cluster, review_dim, rejected_small, neighbour) |
+| `cells/<retina>/<tile>.csv` | every object: size, brightness, contrast and `status` (counted, review_cluster, review_dim, rejected_background, rejected_small, neighbour) |
 | `labels/<retina>/<tile>.tif` | every object of the padded tile as labels, numbered as in the CSV |
 | `overlays/<retina>/<tile>.jpg` | the tile with counted cells in magenta and the rest in cyan |
 | `results/` | tables per image, retina and animal, and figures |
