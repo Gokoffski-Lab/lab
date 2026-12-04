@@ -36,5 +36,14 @@ Keep images and output on `/pub`, not in home. `MODEL`, `ENGINE`, `TILE_PX`, `MI
 If the job runs out of time, submit the same command again: finished tiles are skipped.
 A new model or engine needs a new output folder.
 
-Copy results back with `rsync -av hpc3:/pub/<user>/rbpms/output-microsam/ output-microsam/` from the laptop,
-then open `microsam_count.ipynb` with `OUTPUT_FOLDER` pointing at it for results, QC and the Fiji comparison.
+Runs made before 2026-12-04 saved only the counted cells; run again into a new folder before review.
+
+Make the review round on HPC3, where the images are (a login node is enough; it only reads images and copies tiles):
+```bash
+conda activate rbpms-microsam
+python analysis/rbpms-count/scripts/review.py queue /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais --tiles 50
+```
+Then copy the run to the laptop with `rsync -av hpc3:/pub/<user>/rbpms/output-microsam/ output-microsam/`
+(or only its `review/` folder to a reviewer's computer) and review with `scripts/review_napari.py`; see the
+rbpms-count README. `microsam_count.ipynb` with `OUTPUT_FOLDER` pointing at the run shows results, QC and the
+counts after review.

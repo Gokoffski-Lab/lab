@@ -2,62 +2,97 @@
 
 **Owner:** @winstonaluk · **Projects:** WET-Rat, WET-Pig, DOD (flatmount RBPMS) ·
 **Code:** [`analysis/rbpms-count/`](https://github.com/Gokoffski-Lab/lab/tree/main/analysis/rbpms-count) ·
-**Last verified:** 2026-12-01
+**Last verified:** 2026-12-04
 
 ## What it produces
-Turns retinal flat-mount images (`.czi`, `.lif`, `.nd2`, `.tif`, and other Bio-Formats containers) in `data/<retina>/` into per-image and per-animal RGC counts, densities, and QC figures in `output/results/`. Non-TIFF inputs are normalized into single-channel 2D `.tif` files, large images are tiled into smaller `.tif` segments with non-overlapping cores, each tile is counted with the Simple RGC method, and tile results fold back into one unified record per original image.
+Turns RBPMS-stained retinal flat mounts in `data/<retina>/` into per-image, per-retina and per-animal RGC counts
+and densities. [micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for
+Microscopy 2) outlines every cell tile by tile; a person corrects a sample of tiles in
+[napari](https://napari.org); counts and agreement figures come from the automatic and corrected tiles.
+
+```
+images ─► micro-SAM, every tile (HPC3 GPU) ─► counted cells + objects to review (clusters, dim)
+       ─► review queue (50 tiles a round) ─► napari review (laptop) ─► corrected label TIFs
+       ─► counts with reviewed tiles + agreement per tile ─► (later) fine-tune micro-SAM on the corrected tiles
+```
+
+The Fiji pipeline (`rbpms_count.ipynb`: Simple RGC counts reviewed in Fiji) is **retired** as of 2026-12-04 and kept
+in the folder so older counts can be reproduced; its steps are at the end of this page.
 
 ## Before you start
-- **Fiji** with the `RBPMS-Count` update site (`https://sites.imagej.net/Gokoffski-Lab/`) or `python scripts/rbpms.py install-review-tool`.
-- **JupyterLab Desktop** (or conda: `conda env create -f analysis/rbpms-count/environment.yml`).
-- Raw images stay on CRSP or local `data/<retina>/`; never commit images, `output/`, or `tracking/` logs.
+- The conda environment `environment-microsam.yml` (micro-SAM, PyTorch, napari, the micro-SAM napari plugin):
+  `conda env create -f analysis/rbpms-count/environment-microsam.yml`. Reviewers need no GPU.
+- Raw images stay on CRSP or local `data/<retina>/`. Never commit images, `output-microsam/`, `review/` folders or
+  tracking logs; `.gitignore` excludes them.
 
 ## Steps
-1. **Inspect inputs** (`rbpms.inspect` or `python scripts/rbpms.py inspect`): scans `data/` with Bio-Formats without loading pixels, writes `output/counts/images.csv` with detected format, series, dimensions, pixel size (`um_per_px`), planned tile count, and any unreadable-file errors.
-2. **Normalize, tile, and count** (`rbpms.count` or `python scripts/rbpms.py count --tile-px 2048`):
-   - Normalizes each readable image series (selected channel, `t=0`, Z max-projected) into `output/normalized/<retina>/<image>.tif` plus a `.json` provenance sidecar without modifying `data/`.
-   - Splits images larger than `tile_px` into overlapping `.tif` tiles under `output/tiles/<retina>/<image>/` using a derived margin (`derive_margin_px`) so boundary cells are segmented intact.
-   - Runs Simple RGC on each tile individually, keeping only detections whose centroid falls inside that tile's half-open core, crops `output/counted/<retina>/<tile>.tif` to the core, writes per-cell local and parent coordinates to `output/rois/<retina>/<tile>_rois.csv`, and writes a downsampled parent overview `.jpg` for tiled images.
-   - Folds `output/counts/tiles.csv` into one row per original image in `output/counts/auto_counts.csv` with exact summed counts, total `core_px`, `area_mm2`, and `cells_per_mm2`.
-3. **Manual review** (Fiji: **Plugins › RGC › Review Counts**): opens core-cropped `.tif` fields under `output/counted/<retina>/`, writes `output/counts/tile_manual_counts.csv`, and updates each `.tif` overlay. `rbpms.counts()` and `rbpms.review_status()` fold completed tile reviews into `output/counts/manual_counts.csv`.
-4. **Analysis** (notebook Step 3): calls `rbpms.counts(OUTPUT_FOLDER)` and writes `counts_per_image.csv`, `counts_per_eye.csv`, `counts_per_animal.csv`, and `results/figures/`.
+1. **Automatic count** (`microsam_count.ipynb` sections 1–7, or `python scripts/microsam_batch.py run`; on HPC3
+   `analysis/hpc3/microsam-count/job.sbatch`). Each image is tiled with `tiling.py` (2048 px cores that cover the
+   image once, plus a margin derived from `MAX_DIAMETER_UM`), contrast-stretched with per-image percentiles and
+   segmented with micro-SAM. Every object is classified by the tile whose core holds its centroid:
+   - `counted`: diameter within `MIN_DIAMETER_UM`–`MAX_DIAMETER_UM` and mean at least `MIN_CONTRAST` (2.5) times the
+     local background (20th percentile of blocks about 3 cell diameters wide);
+   - `review_cluster`: too large, usually touching cells; `review_dim`: below the contrast rule;
+   - `rejected_small`: debris; `neighbour`: belongs to the next tile.
+
+   `labels/<retina>/<tile>.tif` holds every object of the padded window, numbered as `cells/<retina>/<tile>.csv`.
+   Tiles are appended to `counts/tiles.csv` as they finish, so a run resumes; changed settings need a new folder.
+2. **Review queue** (notebook section 8, or `python scripts/review.py queue <run> --tiles 50`). Picks 50 tiles per
+   round: an equal share per retina, at even steps from fewest to most review objects, plus 5% audit tiles with
+   nothing flagged; at least a quarter tissue; never a tile from an earlier round. Shuffled, named `T0001`…, and
+   copied (8-bit tile image, automatic labels, cells table) into `<run>/review/`, which alone is enough to review on
+   another computer.
+3. **Review in napari** (`python scripts/review_napari.py <run> --reviewer <initials>`). One tile per window, with
+   micro-SAM's annotator (embeddings cached in `review/embeddings/`) and layers for counted cells (magenta),
+   clusters (cyan), dim objects (yellow), neighbours and the counting area. Keys: Shift-A accept as one cell,
+   Shift-W automatic split (watershed from brightness peaks at least half a cell apart; cell size from the tile's
+   counted cells), Shift-X delete, Shift-N save and next; micro-SAM point prompts and napari's paint tools also
+   work. Saving writes `review/corrected/<code>.tif` and `.csv` and a line in `review/log.csv` (reviewer, minutes,
+   kept, removed, added, clusters split, undecided).
+4. **Counts after review** (notebook section 9, or `python scripts/review.py count <run>`). Compares each corrected
+   tile with micro-SAM's (cells matched at IoU ≥ 0.5, both restricted to cells the tile owns) in
+   `review/reviewed_tiles.csv`, and writes `counts/image_counts_reviewed.csv`, where reviewed tiles replace the
+   automatic counts. `python scripts/review.py stitch <run> <retina> <image>` builds one whole-retina label TIF.
+5. **Fine-tuning** (planned): train micro-SAM on the corrected tiles on HPC3, holding out whole animals, and use the
+   new model only if it beats the current one on them.
 
 ## Outputs
 
-| Artifact | Location | Purpose |
+| Artifact | Location (in `output-microsam/<run>/`) | Purpose |
 |---|---|---|
-| Normalized TIFF + sidecar | `output/normalized/<retina>/<image>.tif` | Single-channel 2D calibrated copy of source |
-| Padded tiles | `output/tiles/<retina>/<image>/<tile>.tif` | Smaller `.tif` segments with `TileSpec` metadata |
-| Review TIFFs and JPEGs | `output/counted/<retina>/<tile>.tif` | Core-cropped overlays (plus `<image>.jpg` parent overview) |
-| Per-cell ROIs | `output/rois/<retina>/<tile>_rois.csv` | Local and parent-image cell coordinates and contrast |
-| Tile and image ledgers | `output/counts/tiles.csv`, `auto_counts.csv` | Per-tile rows folded to one unified row per image |
-| Analysis tables and plots | `output/results/` | Final counts, densities, and figures |
+| Tile ledger, image counts | `counts/tiles.csv`, `counts/image_counts.csv` | resumable per-tile record; one row per image, with objects to review |
+| Per-object table | `cells/<retina>/<tile>.csv` | every object: size, contrast, `status` |
+| Labels and overlays | `labels/<retina>/<tile>.tif`, `overlays/<retina>/<tile>.jpg` | all objects of the padded tile; quick look |
+| Review round | `review/queue.csv`, `review/images/`, `review/auto/` | what a reviewer needs, by tile code |
+| Corrections | `review/corrected/<code>.tif`, `review/log.csv` | corrected labels (ground truth), who changed what |
+| Agreement and counts after review | `review/reviewed_tiles.csv`, `counts/image_counts_reviewed.csv` | precision, recall, reviewed counts |
+| Results | `results/` | per image, retina, animal; figures |
 
 ## QC and verification
-- In Step 1, check `output/counts/images.csv` for non-empty `problem` rows and check the overview `.jpg` (magenta outlines are counted, cyan outlines were rejected for low contrast).
-- Automated tests use synthetic images only (`python -m unittest discover -s analysis/rbpms-count/tests -v` runs unit and ledger checks anywhere, and exercises full normalize, tile, count, resume, and simulated review in headless Fiji when Fiji is installed).
-- Real `.czi`, `.lif`, and `.nd2` datasets on CRSP are validated separately against lab images because proprietary microscope binaries are not synthesized in CI.
-
-## micro-SAM batch counting (experimental)
-`microsam_count.ipynb` counts the same `data/<retina>/` images with [micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for Microscopy 2) instead of Fiji. It runs in its own conda environment (`environment-microsam.yml`, PyTorch included) and has no manual review step.
-
-1. **Images** (`microsam_batch.survey`): reads TIFF headers with `tifffile` (other formats with `bioio`, or use the Fiji pipeline's `output/normalized/` TIFFs), and lists size, channels, `um_per_px` and planned tiles.
-2. **Pilot tile** (`microsam_batch.pilot`): counts the tile with the most stain in one image and shows it, to tune `MIN_DIAMETER_UM` / `MAX_DIAMETER_UM`, `ENGINE` and `DOWNSAMPLE` before the batch.
-3. **Batch** (`microsam_batch.run`, or `python scripts/microsam_batch.py run` on HPC3): tiles each image with the same `tiling.py` geometry as the Fiji pipeline (cores cover the image once; margin derived from `MAX_DIAMETER_UM`), contrast-stretches with per-image percentiles, segments each padded window with micro-SAM, and counts objects whose centroid is in the core, whose diameter is within the limits, and whose mean is at least `MIN_CONTRAST` times the local background (20th percentile of blocks ~3 cell diameters wide), which drops background speckle in dim regions. Each tile is appended to `counts/tiles.csv` as it finishes, so a run resumes where it stopped; changed settings require a new output folder.
-4. **Results and QC**: one row per image in `counts/image_counts.csv` (density per tissue area and per image frame, only for calibrated images), per-retina and per-animal tables, an object-diameter histogram, flagged tiles (failures, counted cells touching the margin) and a tile gallery.
-5. **Compare**: joins with the Fiji pipeline's `auto_counts.csv` and `manual_counts.csv` by retina and image, and plots micro-SAM against Simple RGC and reviewed counts.
-
-| Artifact | Location | Purpose |
-|---|---|---|
-| Tile ledger, image counts | `output-microsam/<model>_<engine>/counts/tiles.csv`, `image_counts.csv` | resumable per-tile record, one row per image |
-| Per-object table | `output-microsam/<model>_<engine>/cells/<retina>/<tile>.csv` | every segmented object, size, and why it was or was not counted |
-| Labels and overlays | `labels/<retina>/<tile>.tif`, `overlays/<retina>/<tile>.jpg` | counted cells (core-cropped) for napari / Fiji, quick look |
-| Results | `output-microsam/<model>_<engine>/results/` | per image, retina, animal; comparison with Fiji counts; figures |
-
-Tests (`tests/test_microsam_batch.py`) use a stand-in segmenter on synthetic images, so CI needs numpy and tifffile only.
+- Before a batch, the notebook's pilot tile shows counted (magenta) and rejected (cyan) objects and histograms of
+  diameter and contrast.
+- `reviewed_tiles.csv` is the check on micro-SAM: precision, recall and count difference per reviewed tile.
+- Tests use synthetic images and a stand-in segmenter (`python -m unittest discover -s analysis/rbpms-count/tests -v`):
+  `test_microsam_batch.py` (tiling, border ownership, statuses, resuming) and `test_review.py` (queue, split, save,
+  agreement, counts after review, stitching). The napari window was checked headless with napari 0.10; the first
+  real review must be done on a lab computer.
 
 ## Tracking log
-The per-animal log is **not** stored in git (the repo is public). Keep it in a shared folder on CRSP and point the notebook at it with `RBPMS_TRACKING`. `update_log` compares whole counted images against source image series, never tile counts.
+The per-animal log is **not** stored in git (the repo is public). Keep it in a shared folder on CRSP and point the
+notebook at it with `RBPMS_TRACKING`.
+
+## Retired: Fiji pipeline
+`rbpms_count.ipynb` (environment `environment.yml`, Fiji with the `RBPMS-Count` update site):
+1. **Inspect** (`python scripts/rbpms.py inspect`): Bio-Formats survey into `output/counts/images.csv`.
+2. **Normalize, tile, count** (`python scripts/rbpms.py count --tile-px 2048`): single-channel TIFFs in
+   `output/normalized/`, padded tiles, Simple RGC per tile with centroid-in-core ownership, folded into
+   `output/counts/auto_counts.csv`.
+3. **Manual review** in Fiji (**Plugins › RGC › Review Counts**) into `output/counts/manual_counts.csv`.
+4. **Analysis**: counts per image, eye and animal in `output/results/`.
+
+micro-SAM results can still be compared with these counts in notebook section 10.
 
 ## History
-Moved from `Gokoffski-Lab/rbpms-count`, code only. Whole-image tiling and non-TIFF normalization were integrated into the main pipeline on `rbpms-count/segment-tifs`.
+Moved from `Gokoffski-Lab/rbpms-count`, code only. Whole-image tiling and non-TIFF normalization were integrated on
+`rbpms-count/segment-tifs`. micro-SAM batch counting added 2026-12-01; napari review workflow added and the Fiji
+pipeline retired 2026-12-04.

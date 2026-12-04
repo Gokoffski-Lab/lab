@@ -121,8 +121,30 @@ class TestBatch(unittest.TestCase):
         self.assertEqual(len(kept), len(set(kept)))
         self.assertEqual(len(kept), len(self.cells))
         self.assertTrue(any((self.out / "tiled" / "overlays" / "9001L").glob("*.jpg")))
+        # the label TIF covers the padded window and holds every object, numbered as the cells CSV
         labels = tifffile.imread(self.out / "tiled" / "labels" / "9001L" / "9001L_a1_r00c00.tif")
-        self.assertEqual(labels.shape, (256, 256))
+        with open(self.out / "tiled" / "counts" / "tiles.csv", newline="") as fh:
+            t = next(r for r in csv.DictReader(fh) if r["tile"] == "9001L_a1_r00c00")
+        self.assertEqual(labels.shape, (int(t["h"]), int(t["w"])))
+        with open(self.out / "tiled" / "cells" / "9001L" / "9001L_a1_r00c00.csv", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(labels.max(), len(rows))
+        for r in rows:
+            x, y = float(r["x_px"]) - int(t["x0"]), float(r["y_px"]) - int(t["y0"])
+            ys, xs = np.nonzero(labels == int(r["cell"]))
+            self.assertAlmostEqual(xs.mean(), x, delta=0.1)
+            self.assertAlmostEqual(ys.mean(), y, delta=0.1)
+        self.assertEqual(sum(t_["status"] == "review_cluster" for t_ in self._all_cells("tiled")), 1)
+        self.assertEqual(sum(t_["status"] == "rejected_small" for t_ in self._all_cells("tiled")), 3)
+        self.assertEqual(sum(t_["status"] == "counted" for t_ in self._all_cells("tiled")), len(self.cells))
+        self.assertEqual(tiled[0]["to_review"], 1)
+
+    def _all_cells(self, run):
+        out = []
+        for f in (self.out / run / "cells" / "9001L").glob("*.csv"):
+            with open(f, newline="") as fh:
+                out += list(csv.DictReader(fh))
+        return out
 
     def test_downsampling_keeps_the_count(self):
         rows = mb.run(self.data, self.out, self.settings(downsample=2), segment=fake_segment, progress=False)

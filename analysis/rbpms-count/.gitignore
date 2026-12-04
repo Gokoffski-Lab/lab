@@ -3,6 +3,12 @@ data/*
 !data/.gitkeep
 output/
 output-microsam/
+# micro-SAM review files (tile images, labels, logs) if a run or review/ folder is kept elsewhere
+review/
+runs/
+*.zarr/
+*.npy
+*.npz
 *.czi
 *.tif
 *.tiff

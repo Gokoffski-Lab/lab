@@ -3,3 +3,6 @@ matplotlib>=3.7
 # micro-SAM batch counting (microsam_batch.py); its tests run without micro-SAM itself
 numpy>=1.24
 tifffile>=2023.7
+# review.py (split helper) and its tests
+scikit-image>=0.21
+scipy>=1.10

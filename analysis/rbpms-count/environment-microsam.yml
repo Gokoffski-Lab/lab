@@ -1,7 +1,8 @@
-# Conda environment for microsam_count.ipynb (micro-SAM brings PyTorch, so it is kept apart
-# from the light rbpms-count environment). Create it with:
+# Conda environment for microsam_count.ipynb and the napari review tool (micro-SAM brings PyTorch,
+# so it is kept apart from the retired Fiji pipeline's environment.yml). Create it with:
 #   conda env create -f environment-microsam.yml        (mamba is much faster: mamba env create ...)
-# Then pick the "rbpms-microsam" kernel in JupyterLab / VS Code.
+# Then pick the "rbpms-microsam" kernel in JupyterLab / VS Code. After pulling new code:
+#   conda env update -f environment-microsam.yml
 #
 # GPU: on a Mac, PyTorch uses the Apple GPU automatically. On Linux or Windows with an NVIDIA GPU,
 # uncomment the pytorch line below before creating the environment, otherwise conda may install
@@ -12,7 +13,11 @@ channels:
   - nodefaults
 dependencies:
   - python=3.12
-  - micro_sam>=2         # Segment Anything for Microscopy 2
+  - micro_sam>=2         # Segment Anything for Microscopy 2 (with its napari plugin)
+  - napari>=0.5          # review window (scripts/review_napari.py); brings its Qt toolkit
+  - magicgui
+  - scikit-image         # automatic split of clusters during review
+  - scipy
   # - pytorch=*=cuda*
   # - cuda-version=12
   - numpy

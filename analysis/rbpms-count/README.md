@@ -1,10 +1,153 @@
 # rbpms-count: automated RGC counting
 
-> **Status:** ✅ active · **Owner:** @winstonaluk · **Language:** Fiji (Groovy) + Python notebook ·
-> **Runs on:** lab Windows PCs and Macs · **Docs:** [RBPMS counting](https://gokoffski-lab.github.io/lab/workflows/rbpms-count/)
+> **Status:** ✅ active · **Owner:** @winstonaluk · **Language:** Python (micro-SAM, napari); retired Fiji pipeline ·
+> **Runs on:** HPC3 (GPU) for counting; lab Macs and Windows PCs for review · **Docs:** [RBPMS counting](https://gokoffski-lab.github.io/lab/workflows/rbpms-count/)
 >
 > Part of the public lab monorepo (`analysis/rbpms-count/`). Moved from `Gokoffski-Lab/rbpms-count` (code only).
-> That repo stays private because its history holds count data. **Images, results and the tracking log are never uploaded.**
+> That repo stays private because its history holds count data. **Images, results, review files and the tracking
+> log are never uploaded** (see `.gitignore`).
+
+Count retinal ganglion cells (RGCs) in RBPMS-stained retinal flat mounts with
+[micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for Microscopy 2), and
+correct its mistakes by hand in [napari](https://napari.org).
+
+| Step | What happens | Where |
+|---|---|---|
+| **1. Automatic count** | micro-SAM outlines every cell, tile by tile (2048 px tiles). Cells of RGC size and brightness are counted; clusters of touching cells (too large) and faint objects (dim) are kept for review | `microsam_count.ipynb`, or HPC3 for big batches |
+| **2. Review queue** | 50 tiles per round are picked across retinas, from sparse to dense, plus a few with nothing flagged | notebook section 8 |
+| **3. Review in napari** | you split clusters, accept or delete dim objects and fix any other mistake; each tile is saved as a corrected label TIF | `scripts/review_napari.py` |
+| **4. Counts** | corrected tiles replace the automatic ones; agreement between micro-SAM and you per tile | notebook sections 6 and 9 |
+
+The corrected tiles are also the training data for a lab version of the model (fine-tuning, planned).
+The old Fiji pipeline (`rbpms_count.ipynb`, Simple RGC counts reviewed in Fiji) is **retired**. It stays in this
+folder, documented at the end of this page, so older counts can be reproduced.
+
+---
+
+## Set up once
+
+1. Install [Miniforge](https://conda-forge.org/download/) if you do not have conda.
+2. Get this repository (GitHub Desktop: **File > Clone repository**, `Gokoffski-Lab/lab`), and open a terminal in
+   `analysis/rbpms-count`.
+3. Create the environment: `conda env create -f environment-microsam.yml`
+   (with an NVIDIA GPU, first uncomment the `pytorch` line in that file; see its comments). It holds micro-SAM,
+   PyTorch, napari and the micro-SAM napari plugin. A reviewer's computer needs no GPU.
+4. Make it a notebook kernel: `conda activate rbpms-microsam`, then
+   `python -m ipykernel install --user --name rbpms-microsam`.
+
+Already have the environment? Update it after pulling new code: `conda env update -f environment-microsam.yml`.
+
+## 1. Automatic count
+
+Open `microsam_count.ipynb` with the **rbpms-microsam** kernel, edit the Settings box and run the boxes from top to
+bottom. Run the **pilot tile** box first and look at it: magenta outlines are counted, cyan ones were found but are
+outside the size limits (`MIN_DIAMETER_UM`, `MAX_DIAMETER_UM`) or not bright enough against their local background
+(`MIN_CONTRAST`, default 2.5; it removes the background speckle micro-SAM can outline in dim parts of a retina).
+Then run the batch. It saves every tile as it goes, so you can stop and start again.
+
+- Images: `data/<retina>/` folders. TIFFs are read directly; `.czi`, `.nd2` and `.lif` are read with `bioio`.
+- Without a GPU it is slow (about 15 minutes per retina on an HPC3 V100, hours on a laptop). Run big batches on
+  HPC3 with `analysis/hpc3/microsam-count/job.sbatch`, or
+  `python scripts/microsam_batch.py run --data <images> --output <folder>`.
+- Changing the model, engine, tile size or size limits needs a new `OUTPUT_FOLDER`; the batch refuses to mix tiles
+  counted with different settings. Runs made before the review workflow (December 2026) saved only the counted
+  cells, so they must be run again into a new folder before review.
+
+## 2. Review queue
+
+Notebook section 8, or from a terminal where the images are (HPC3 or the computer that ran the batch):
+
+```bash
+python scripts/review.py queue output-microsam/<run> --tiles 50
+```
+
+It picks the tiles, shuffles them, names them `T0001`, `T0002`, ... and copies what a reviewer needs into
+`output-microsam/<run>/review/`. **Only that `review/` folder needs to go to the reviewer's computer** (copy it with
+the lab drive or `scp`). A new round is queued only when you run it again; tiles already queued are not picked twice.
+
+## 3. Review in napari
+
+```bash
+conda activate rbpms-microsam
+python scripts/review_napari.py output-microsam/<run> --reviewer <your initials>
+```
+
+(`<run>` can also be the copied `review/` folder.) napari opens the next tile to review:
+
+| Layer | Colour | What it is |
+|---|---|---|
+| `image` | grey | the RBPMS channel |
+| `cells` (`committed_objects` with micro-SAM tools on) | magenta outlines | the cells that will be counted: this is what is saved |
+| `review: clusters` | cyan | objects too large to be one cell, usually touching cells |
+| `review: dim` | yellow | objects fainter than the contrast rule: real cells or background |
+| `neighbours` | grey outlines | cells that belong to the next tile, for context (not editable) |
+| `counting area` | white box | only cells whose centre is inside are counted for this tile |
+
+Point at an object with the mouse, then:
+
+| Key | Does |
+|---|---|
+| **Shift-A** | accept the cyan or yellow object as one cell |
+| **Shift-W** | split it into cells automatically (watershed at the brightness peaks). Check the result |
+| **Shift-X** | delete the object (a review object, or else a counted cell) |
+| **Shift-N** | save this tile and open the next one |
+
+The panel on the right has the same buttons, plus **Accept all remaining**, **Reject all remaining**, **Save** and
+**Save and quit**. To split a cluster with micro-SAM instead: click once on each cell with the point tool (tick
+**batched** so each point becomes its own cell), press **S** to segment and **C** to commit, then Shift-X on the cyan
+object. napari's own paint, fill and erase tools work in the `cells` layer too.
+
+Each save writes `review/corrected/<code>.tif` (one value per cell, opens in napari, Fiji or QuPath), a table of its
+cells, and a line in `review/log.csv` (reviewer, time spent, cells added, removed and split). Objects still in the
+review layers when you save are not counted, and the log notes how many. Closing the window keeps every saved tile;
+the next start opens the first tile not saved yet. Open a tile again with `--code T0007`.
+
+The first open of a tile takes about half a minute on a laptop while micro-SAM prepares it; it is cached in
+`review/embeddings/`. If the micro-SAM tools fail to start, the window opens without them (Shift-W and painting
+still work), or start it that way with `--no-sam`.
+
+## 4. Counts
+
+Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:
+
+- `review/reviewed_tiles.csv`: per reviewed tile, micro-SAM's count and yours, cells matched, removed and added,
+  precision and recall of micro-SAM.
+- `counts/image_counts_reviewed.csv`: per image, with each reviewed tile's corrected count in place of the
+  automatic one.
+- A whole-retina label image for viewing: `python scripts/review.py stitch output-microsam/<run> <retina> <image>`
+  (large: about 4 bytes per pixel; run it on HPC3).
+
+## What you get
+
+| In `output-microsam/<run>/` | What it is |
+|---|---|
+| `counts/image_counts.csv` | automatic count per image (cells, tissue area, cells/mm², objects to review) |
+| `counts/tiles.csv` | one row per tile |
+| `cells/<retina>/<tile>.csv` | every object: size, brightness, contrast and `status` (counted, review_cluster, review_dim, rejected_small, neighbour) |
+| `labels/<retina>/<tile>.tif` | every object of the padded tile as labels, numbered as in the CSV |
+| `overlays/<retina>/<tile>.jpg` | the tile with counted cells in magenta and the rest in cyan |
+| `results/` | tables per image, retina and animal, and figures |
+| `review/queue.csv`, `images/`, `auto/` | the review rounds and their tiles |
+| `review/corrected/`, `review/log.csv` | your corrections |
+| `review/reviewed_tiles.csv`, `counts/image_counts_reviewed.csv` | agreement and counts after review |
+
+---
+
+## Saving your changes to GitHub
+
+Images, `output-microsam/` (counts, labels, review folders, corrected tiles) and the tracking log are never
+uploaded: `.gitignore` keeps them out. Only code and notebooks are shared, and the lab repository is **public**, so
+never add images, counts, review logs or animal lists. Before committing, check that GitHub Desktop lists only
+notebook or script changes. To share a change: **Branch > New branch**, commit with a short summary starting with
+`rbpms-count:`, **Publish branch**, then **Create Pull Request**. Changes reach everyone after the pull request is
+reviewed and merged. If you are unsure, ask first.
+
+---
+
+## Retired: the Fiji pipeline
+
+Kept so that older counts can be reproduced; not used for new work. `rbpms_count.ipynb` ran Fiji with the Simple RGC
+method and a manual review in Fiji.
 
 Count retinal ganglion cells (RGCs) in retinal flat-mount images, check the counts by eye, and get tables and
 figures of the results. Works on **Mac and Windows**.
@@ -22,13 +165,11 @@ The counting uses the method of the Simple RGC plugin for Fiji
 (Cross et al. 2021, *Journal of Open Research Software* 9:15; [github.com/sonjoonho/SimpleRGC](https://github.com/sonjoonho/SimpleRGC)).
 You do not need to install that plugin.
 
----
-
-## Before you start (one time only)
+### Before you start (one time only)
 
 You need three free programs. Install them once; after that you only repeat "Every time" below.
 
-### 1. Fiji (image analysis)
+#### 1. Fiji (image analysis)
 1. Download Fiji from **[fiji.sc](https://fiji.sc)** for your computer (Mac or Windows).
 2. Unzip it.
    - **Mac:** drag `Fiji.app` into your **Applications** folder.
@@ -49,7 +190,7 @@ You need three free programs. Install them once; after that you only repeat "Eve
 
 The notebook looks for Fiji in those places. If you put it somewhere else, you can tell the notebook where it is.
 
-### 2. JupyterLab Desktop (runs the notebook)
+#### 2. JupyterLab Desktop (runs the notebook)
 1. Download **JupyterLab Desktop** from
    [github.com/jupyterlab/jupyterlab-desktop](https://github.com/jupyterlab/jupyterlab-desktop#installation)
    (scroll to "Installation" and pick the installer for your computer).
@@ -60,7 +201,7 @@ If you already use Anaconda, Jupyter or VS Code, those work too.
 **Conda users:** `conda env create -f environment.yml`, then pick the `rbpms-count` environment as the
 notebook's kernel (VS Code: **Select Kernel** at the top right). See `environment.yml` if conda asks about Terms of Service.
 
-### 3. This project
+#### 3. This project
 Get a copy of this project on your computer. Either:
 - **Simplest:** go to [github.com/Gokoffski-Lab/lab](https://github.com/Gokoffski-Lab/lab), click the green **Code**
   button, then **Download ZIP**. Unzip it somewhere easy to find, such as your Documents folder.
@@ -73,9 +214,9 @@ a `data` folder and a `scripts` folder. Open **that** folder in JupyterLab (not 
 
 ---
 
-## Every time
+### Every time
 
-### Put your images in the `data` folder
+#### Put your images in the `data` folder
 Make one folder per retina inside `data`, named after the retina, and put that retina's images in it:
 
 ```
@@ -97,12 +238,12 @@ rbpms-count/
 - Large `.tif` images wider or taller than `TILE_SIZE` (default `2048` px) are automatically split into overlapping `.tif` tiles under `output/tiles/`. Each tile is counted individually, and only cells whose centroid lies inside that tile's non-overlapping core are kept, so counts across all tiles sum to one exact total per original image without double-counting.
 - Images can also stay where they are (for example on a shared drive): type that folder in the notebook's Settings box instead.
 
-### Open the notebook
+#### Open the notebook
 1. Open **JupyterLab Desktop** and choose **Open Folder...** (or **File > Open Folder**). Select the `rbpms-count` folder.
 2. In the file list on the left, double-click **`rbpms_count.ipynb`**.
 3. If asked to choose a kernel, choose the default **Python 3** one.
 
-### Run it
+#### Run it
 The notebook is a list of boxes. Grey boxes contain code; the others are instructions.
 **Click on a grey box and press Shift + Enter** to run it. Its result appears underneath. Go from top to bottom.
 While a box runs, it shows `[*]` on its left.
@@ -122,7 +263,7 @@ and fields already reviewed stay reviewed.
 
 ---
 
-## Step 2 in detail: reviewing in Fiji
+### Step 2 in detail: reviewing in Fiji
 
 1. Open Fiji. Choose **Plugins > RGC > Review Counts**.
    (If it is not in the menu, add the update site: see "Before you start", Fiji, step 4.)
@@ -148,7 +289,7 @@ later shows exactly what was counted.
 
 ---
 
-## What you get
+### What you get
 
 Everything is in the `output` folder:
 
@@ -179,7 +320,7 @@ copies (`... (2).czi`), and an eye that appears in two folders.
 
 ---
 
-## Tracking which animals are done
+### Tracking which animals are done
 
 The tracking log lives in the `tracking` folder. **It is never uploaded to GitHub**, because the lab repository is public
 and the log lists animal numbers. To start, copy `tracking/animals.example.csv` to `tracking/animals.csv`.
@@ -218,7 +359,7 @@ Note that the stages describe the images and results on the computer that update
 
 ---
 
-## Changing the settings
+### Changing the settings
 
 The counting settings are in the notebook's Settings box. They were chosen for **20x widefield images at
 0.227 micrometres per pixel**. If your images were taken differently (another objective, camera or stain), check the
@@ -235,41 +376,7 @@ Counting again after reviewing means the review has to be done again, so settle 
 
 ---
 
-## Counting with micro-SAM (experimental)
-
-`microsam_count.ipynb` is a second, separate way to count: it uses
-[micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for Microscopy 2),
-a deep-learning model that outlines every cell, instead of Fiji. It runs in batch over every image, one tile at a
-time, and needs no Fiji. There is no manual review step in it: use it to get fast automated counts, and compare
-them with your reviewed Fiji counts (the notebook's section 8) before trusting it for a project.
-
-**Set up once** (it needs its own environment, because micro-SAM brings PyTorch):
-
-1. Install [Miniforge](https://conda-forge.org/download/) if you do not have conda.
-2. In a terminal, in the `rbpms-count` folder: `conda env create -f environment-microsam.yml`
-   (with an NVIDIA GPU, first uncomment the `pytorch` line in that file; see its comments).
-3. Make it a notebook kernel: `conda activate rbpms-microsam`, then
-   `python -m ipykernel install --user --name rbpms-microsam`.
-4. In JupyterLab or VS Code, open `microsam_count.ipynb` and choose the **rbpms-microsam** kernel.
-
-**Every time:** edit the Settings box, run the boxes from top to bottom. Run the **pilot tile** box first and look at
-it: magenta outlines are counted, cyan ones were found but are outside the size limits (`MIN_DIAMETER_UM`,
-`MAX_DIAMETER_UM`) or not bright enough against their local background (`MIN_CONTRAST`, default 2.5; it removes
-the background speckle micro-SAM can outline in dim parts of a retina). Then run the batch. It saves every tile as it goes, so you can stop and start again.
-
-- Images: the same `data/<retina>/` folders. TIFFs are read directly; `.czi`, `.nd2` and `.lif` are read with
-  `bioio` (in the environment), or point `DATA_FOLDER` at `output/normalized` from the Fiji notebook.
-- Results go to `output-microsam/<model>_<engine>/` (never uploaded): `counts/image_counts.csv` (one row per image),
-  `results/` (per image, retina and animal, plus figures), and per tile `cells/*.csv`, `labels/*.tif` and
-  `overlays/*.jpg`.
-- Changing the model, engine, tile size or size limits needs a new `OUTPUT_FOLDER`; the notebook refuses to mix
-  tiles counted with different settings.
-- Without a GPU it is slow. Use `MODEL = "hvit_t_cells"` and `DOWNSAMPLE = 2` on a laptop, or run big batches on
-  HPC3: `python scripts/microsam_batch.py run --data <images> --output <folder>`.
-
----
-
-## Something went wrong?
+### Something went wrong?
 
 | Problem | What to do |
 |---|---|
@@ -284,17 +391,7 @@ the background speckle micro-SAM can outline in dim parts of a retina). Then run
 
 ---
 
-## Saving your changes to GitHub
-
-Your images, the `output` folder and the tracking log are never uploaded: the project is set up to ignore them.
-Only the notebook and scripts are shared, and the lab repository is **public**, so never add images, counts or animal
-lists. Before committing, check that GitHub Desktop lists only notebook or script changes. If you change the notebook and want to share it with the lab, open GitHub Desktop, choose **Branch > New branch**,
-commit with a short summary starting with `rbpms-count:`, click **Publish branch**, then **Create Pull Request**.
-Changes reach everyone after the pull request is reviewed and merged. If you are unsure, ask first.
-
----
-
-## Publishing a new version of the review tool (update site maintainers)
+### Publishing a new version of the review tool (update site maintainers)
 
 The review tool is `scripts/review_counts.groovy` in this project. The update site
 `https://sites.imagej.net/Gokoffski-Lab/` gives it to everyone's Fiji as `scripts/Plugins/RGC/Review_Counts.groovy`.
@@ -317,7 +414,7 @@ resets are requested there too. See [imagej.net/update-sites/setup](https://imag
 
 ---
 
-## For people who use the terminal
+### For people who use the terminal
 
 The notebook calls `scripts/rbpms.py`, which can also be run directly:
 
@@ -332,7 +429,6 @@ python scripts/rbpms.py status                         # step 2 progress
 python scripts/rbpms.py log --data /path/to/images     # update tracking/STATUS.md
 python scripts/rbpms.py log --eyes L                   # the same, left eyes only
 ```
-
 ## Tests
 
 Run the automated test suite with fake inputs only (no real lab images):
@@ -341,20 +437,29 @@ Run the automated test suite with fake inputs only (no real lab images):
 python -m unittest discover -s tests -v
 ```
 
-`test_tiling.py` and `test_ledger.py` run in pure Python without Fiji. `test_microsam_batch.py` checks the
-micro-SAM batch (tiling, cells on tile borders, size limits, resuming) with a stand-in segmenter, so it needs
-numpy and tifffile but not micro-SAM or PyTorch. `test_pipeline_fiji.py` generates synthetic multi-channel TIFFs and non-TIFF `.ics` images in a temporary directory and runs the full normalize-tile-count-review-fold pipeline in headless Fiji when Fiji is installed (set `RBPMS_TEST_FIJI=1` to fail if Fiji is missing).
+`test_microsam_batch.py` checks the micro-SAM batch (tiling, cells on tile borders, size and contrast limits,
+statuses, resuming) and `test_review.py` the review queue, splitting, saving and counting after review. Both use a
+stand-in segmenter, so they need numpy, tifffile and scikit-image but not micro-SAM, PyTorch or napari.
+`test_tiling.py` and `test_ledger.py` run in pure Python. `test_pipeline_fiji.py` runs the retired Fiji pipeline
+in headless Fiji when Fiji is installed (set `RBPMS_TEST_FIJI=1` to fail if Fiji is missing).
 
 ```
-rbpms_count.ipynb              the notebook (inspect, steps 1, 2 and 3)
-microsam_count.ipynb           micro-SAM batch counting, tile by tile (experimental, own environment)
-scripts/rbpms.py               finds Fiji, surveys inputs, runs counts, folds ledgers
-scripts/tiling.py              tile grid geometry, core partition, auto/manual count folding
-scripts/microsam_batch.py      micro-SAM batch run: read planes, tile, segment, count, fold
-scripts/count_rgc.groovy       Bio-Formats inspection/normalization and SimpleRGC tile counting
-scripts/review_counts.groovy   the review tool installed into Fiji
-tests/                         unit, ledger, and synthetic Fiji end-to-end tests
-tracking/                      the tracking log (animals.csv, STATUS.md, status.csv)
+microsam_count.ipynb           the notebook: count, review queue, counts after review
+scripts/microsam_batch.py      micro-SAM batch run: read planes, tile, segment, classify, fold
+scripts/review.py              review queue, edits, corrected-tile counts, agreement, stitching
+scripts/review_napari.py       the napari review window
+scripts/tiling.py              tile grid geometry, core partition (shared with the Fiji pipeline)
+environment-microsam.yml       the conda environment (micro-SAM, napari)
+tests/                         unit tests and synthetic end-to-end tests
 data/                          your images (not uploaded to GitHub)
-output/                        normalized TIFFs, tiles, ROIs, counts, and results (not uploaded)
+output-microsam/               counts, labels, review files (not uploaded)
+
+retired Fiji pipeline:
+rbpms_count.ipynb              the Fiji notebook (inspect, steps 1, 2 and 3)
+scripts/rbpms.py               finds Fiji, surveys inputs, runs counts, folds ledgers
+scripts/count_rgc.groovy       Bio-Formats inspection/normalization and SimpleRGC tile counting
+scripts/review_counts.groovy   the Fiji review tool
+environment.yml                its environment
+tracking/                      the tracking log (animals.csv, STATUS.md, status.csv)
+output/                        its normalized TIFFs, tiles, ROIs, counts, and results (not uploaded)
 ```

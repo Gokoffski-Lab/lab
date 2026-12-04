@@ -30,7 +30,7 @@ import math
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
@@ -51,14 +51,24 @@ SURVEY_COLUMNS = ["sample", "image", "file", "series", "reader", "width_px", "he
                   "channels", "z", "dtype", "um_per_px", "tiles", "problem"]
 TILE_COLUMNS = ["sample", "image", "tile", "row", "col", "x0", "y0", "w", "h",
                 "core_x0", "core_y0", "core_x1", "core_y1", "core_px",
-                "cells", "segmented", "too_small", "too_large", "dim", "outside_core", "cut_by_window",
+                "cells", "to_review", "segmented", "too_small", "too_large", "dim", "outside_core",
+                "cut_by_window",
                 "tissue_px", "skipped_empty", "seconds", "um_per_px", "counted_at", "problem"]
 IMAGE_COLUMNS = ["sample", "image", "cells", "tiles", "tiles_done", "core_px", "um_per_px",
                  "area_mm2", "cells_per_mm2", "tissue_mm2", "cells_per_mm2_tissue",
-                 "segmented", "too_small", "too_large", "dim",
+                 "to_review", "segmented", "too_small", "too_large", "dim",
                  "cut_by_window", "seconds", "model", "engine", "file", "counted_at"]
 CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "mean_intensity",
-                "background", "contrast", "touches_window", "in_core", "kept", "reason"]
+                "background", "contrast", "touches_window", "in_core", "kept", "reason", "status"]
+
+# What happens to each object: counted, sent to review in napari, or left out. Clusters (too
+# large) and dim objects are reviewed by a person; debris (too small) is not.
+STATUS = {"": "counted", "too_large": "review_cluster", "dim": "review_dim",
+          "too_small": "rejected_small", "outside_core": "neighbour"}
+REVIEW_STATUSES = ("review_cluster", "review_dim")
+# Version of the label TIFs. 2 = the whole padded window, every object, label value = the `cell`
+# column of the tile's cells CSV (version 1 held only the counted cells, cropped to the core).
+LABELS_FORMAT = 2
 
 # Settings that change which cells are counted. A run refuses to mix tiles counted with different
 # values of these in one output folder (see `check_settings`).
@@ -89,7 +99,7 @@ class Settings:
     norm_percentiles: tuple = (1.0, 99.8)  # contrast stretch, computed once per image
     msam_tile: int | None = None         # micro-SAM's own internal tiling; None = its default
     msam_halo: int | None = None
-    save_labels: bool = True             # write a label .tif per tile (for review in napari / Fiji)
+    save_labels: bool = True             # write a label .tif per tile: every object, for review in napari
     save_overlays: bool = True           # write a .jpg per tile with the cells outlined
 
     def margin_for(self, um_per_px: float | None) -> int:
@@ -100,7 +110,9 @@ class Settings:
 
     def result_key(self) -> dict:
         d = asdict(self)
-        return {k: (list(d[k]) if isinstance(d[k], tuple) else d[k]) for k in RESULT_SETTINGS}
+        key = {k: (list(d[k]) if isinstance(d[k], tuple) else d[k]) for k in RESULT_SETTINGS}
+        key["labels_format"] = LABELS_FORMAT
+        return key
 
 
 # ---------------------------------------------------------------- finding and reading images
@@ -375,7 +387,7 @@ def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
                          background=round(float(m["bg"][i]), 1),
                          contrast=round(float(contrast[i]), 3),
                          touches_window=bool(m["touches"][i]), in_core=in_core, kept=kept[i],
-                         reason=reason))
+                         reason=reason, status=STATUS[reason]))
     return rows, kept
 
 
@@ -464,7 +476,9 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
                s: Settings, segment: Callable[[np.ndarray], np.ndarray]):
     """Segment one padded window and count the cells its core owns.
 
-    Returns (tile_row, cells, gray8_core, kept_core_labels, rejected_core_labels)."""
+    Returns (tile_row, cells, gray8_core, kept_core_labels, rejected_core_labels, window_labels).
+    `window_labels` covers the whole padded window and holds every object, numbered as the
+    `cell` column of `cells`: this is what the label TIF saves and what review starts from."""
     t0 = time.time()
     img_h, img_w = plane.shape
     win = plane[tile.y0: tile.y0 + tile.h, tile.x0: tile.x0 + tile.w]
@@ -476,9 +490,9 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
                core_px=tile.core_px, um_per_px=um_per_px or "", problem="")
     if win.min() == win.max():                                  # blank (outside the tissue scan)
         z = np.zeros(gray.shape, np.int32)
-        row.update(cells=0, segmented=0, too_small=0, too_large=0, dim=0, outside_core=0,
+        row.update(cells=0, to_review=0, segmented=0, too_small=0, too_large=0, dim=0, outside_core=0,
                    cut_by_window=0, tissue_px=0, skipped_empty=True, seconds=round(time.time() - t0, 2))
-        return row, [], *_core(tile, gray, z, z)
+        return row, [], *_core(tile, gray, z, z), z
 
     small = bin_image(gray, s.downsample)
     labels = unbin_labels(np.asarray(segment(small)), s.downsample, gray.shape)
@@ -490,6 +504,7 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     reject_lut = np.concatenate([[0], np.where(~kept, np.arange(1, len(kept) + 1), 0)]).astype(np.int32)
     reasons = [c["reason"] for c in cells]
     row.update(cells=int(kept.sum()), segmented=len(cells),
+               to_review=sum(c["status"] in REVIEW_STATUSES for c in cells),
                too_small=reasons.count("too_small"), too_large=reasons.count("too_large"),
                dim=reasons.count("dim"), outside_core=reasons.count("outside_core"),
                # tissue = anything above the image's black level (stitched scans pad with exactly that)
@@ -499,7 +514,7 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     # outside_core objects belong to a neighbour: leave them out of this tile's pictures
     in_core = np.array([c["in_core"] for c in cells], bool)
     reject_lut[1:][~in_core] = 0
-    return row, cells, *_core(tile, gray, keep_lut[compact], reject_lut[compact])
+    return row, cells, *_core(tile, gray, keep_lut[compact], reject_lut[compact]), compact
 
 
 def _core(tile: tiling.Tile, *arrays):
@@ -581,7 +596,7 @@ def fold_images(output, survey_rows: Sequence[dict] | None = None, s: Settings |
             tissue_mm2="" if tissue is None else round(tissue, 6),
             cells_per_mm2_tissue="" if not tissue else round(cells / tissue, 1),
             **{c: sum(tiling._as_int(r.get(c)) for r in got)
-               for c in ("segmented", "too_small", "too_large", "dim", "cut_by_window")},
+               for c in ("to_review", "segmented", "too_small", "too_large", "dim", "cut_by_window")},
             seconds=round(sum(tiling._as_float(r["seconds"], 0.0) or 0.0 for r in got), 1),
             model=s.model, engine=s.engine, file=info.get("file", ""),
             counted_at=max(r.get("counted_at", "") for r in got)))
@@ -643,7 +658,7 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
             if limit_tiles is not None and n >= limit_tiles:
                 break
             try:
-                row, cells, gray, kept_l, rej_l = count_tile(plane, t, bounds, um, s, segment)
+                row, cells, gray, kept_l, rej_l, all_l = count_tile(plane, t, bounds, um, s, segment)
             except Exception as e:                       # one bad tile must not stop the batch
                 _append_tile(tiles_csv, dict(sample=t.sample, image=t.image, tile=t.tile,
                                              counted_at=_now(), problem=f"{type(e).__name__}: {e}"))
@@ -652,7 +667,7 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
                 continue
             tiling.write_csv_rows(output / "cells" / t.sample / f"{t.tile}.csv", CELL_COLUMNS, cells)
             if s.save_labels:
-                _save_labels(output / "labels" / t.sample / f"{t.tile}.tif", kept_l, um)
+                _save_labels(output / "labels" / t.sample / f"{t.tile}.tif", all_l, um)
             if s.save_overlays:
                 _save_jpg(output / "overlays" / t.sample / f"{t.tile}.jpg", overlay_rgb(gray, kept_l, rej_l))
             row["counted_at"] = _now()
@@ -700,9 +715,10 @@ def pilot(data, settings: Settings | None = None, sample: str | None = None, ima
     tiles = tiling.plan_tiles(img, s.tile_px, s.margin_for(um))
     best = max(tiles, key=lambda t: float(plane[t.core_y0:t.core_y1:4, t.core_x0:t.core_x1:4].mean()))
     segment = segment or load_segmenter(s)
-    row, cells, gray, kept_l, rej_l = count_tile(plane, best, normalize_bounds(plane, s.norm_percentiles),
-                                                 um, s, segment)
+    row, cells, gray, kept_l, rej_l, all_l = count_tile(
+        plane, best, normalize_bounds(plane, s.norm_percentiles), um, s, segment)
     return dict(tile=row, cells=cells, gray=gray, kept_labels=kept_l, rejected_labels=rej_l,
+                window_labels=all_l,
                 overlay=overlay_rgb(gray, kept_l, rej_l, max_px=4000), um_per_px=um, segment=segment)
 
 
