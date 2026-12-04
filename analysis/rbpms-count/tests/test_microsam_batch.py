@@ -210,5 +210,31 @@ class TestPlanes(unittest.TestCase):
         self.assertEqual(mb._plausible("0.227"), 0.227)
 
 
+class TestContrast(unittest.TestCase):
+    def test_background_map_follows_slow_changes(self):
+        win = np.full((200, 200), 20.0)
+        win[:, 100:] = 80.0                                   # brighter right half
+        win[40:50, 40:50] = 200.0                             # a cell does not lift its own background
+        bg = mb.background_map(win, 100)
+        self.assertEqual(bg[45, 45], 20.0)
+        self.assertEqual(bg[45, 150], 80.0)
+
+    def test_dim_objects_are_not_counted(self):
+        win = np.full((120, 120), 30.0)
+        labels = np.zeros((120, 120), np.int32)
+        yy, xx = np.ogrid[:120, :120]
+        bright = (xx - 30) ** 2 + (yy - 30) ** 2 <= 12 ** 2
+        dim = (xx - 90) ** 2 + (yy - 90) ** 2 <= 12 ** 2
+        labels[bright], win[bright] = 1, 150.0                 # 5x background
+        labels[dim], win[dim] = 2, 36.0                        # 1.2x background: speckle
+        m = mb.measure(labels, win, mb.background_map(win, 60))
+        tile = mb.tiling.plan_tiles(mb.tiling.SourceImage("s", "i", width_px=120, height_px=120), 0)[0]
+        cells, kept = mb.classify(m, tile, 0.5, mb.Settings(min_contrast=1.5))
+        self.assertEqual([c["reason"] for c in cells], ["", "dim"])
+        self.assertAlmostEqual(cells[0]["contrast"], 5.0, places=2)
+        _, kept = mb.classify(m, tile, 0.5, mb.Settings(min_contrast=1.0))
+        self.assertEqual(kept.tolist(), [True, True])
+
+
 if __name__ == "__main__":
     unittest.main()

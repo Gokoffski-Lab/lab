@@ -51,18 +51,19 @@ SURVEY_COLUMNS = ["sample", "image", "file", "series", "reader", "width_px", "he
                   "channels", "z", "dtype", "um_per_px", "tiles", "problem"]
 TILE_COLUMNS = ["sample", "image", "tile", "row", "col", "x0", "y0", "w", "h",
                 "core_x0", "core_y0", "core_x1", "core_y1", "core_px",
-                "cells", "segmented", "too_small", "too_large", "outside_core", "cut_by_window",
-                "skipped_empty", "seconds", "um_per_px", "counted_at", "problem"]
+                "cells", "segmented", "too_small", "too_large", "dim", "outside_core", "cut_by_window",
+                "tissue_px", "skipped_empty", "seconds", "um_per_px", "counted_at", "problem"]
 IMAGE_COLUMNS = ["sample", "image", "cells", "tiles", "tiles_done", "core_px", "um_per_px",
-                 "area_mm2", "cells_per_mm2", "segmented", "too_small", "too_large",
+                 "area_mm2", "cells_per_mm2", "tissue_mm2", "cells_per_mm2_tissue",
+                 "segmented", "too_small", "too_large", "dim",
                  "cut_by_window", "seconds", "model", "engine", "file", "counted_at"]
 CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "mean_intensity",
-                "touches_window", "in_core", "kept", "reason"]
+                "background", "contrast", "touches_window", "in_core", "kept", "reason"]
 
 # Settings that change which cells are counted. A run refuses to mix tiles counted with different
 # values of these in one output folder (see `check_settings`).
 RESULT_SETTINGS = ("model", "engine", "channel", "tile_px", "margin_px", "downsample",
-                   "min_diameter_um", "max_diameter_um", "default_um_per_px",
+                   "min_diameter_um", "max_diameter_um", "min_contrast", "default_um_per_px",
                    "norm_percentiles", "msam_tile", "msam_halo", "checkpoint")
 
 
@@ -80,6 +81,8 @@ class Settings:
     downsample: int = 1                  # 2 halves the resolution before segmenting (faster, for big cells)
     min_diameter_um: float = 8.0         # smaller objects are not counted (debris, nuclei fragments)
     max_diameter_um: float = 30.0        # larger objects are not counted (clumps, vessels)
+    min_contrast: float = 1.5            # a cell must be this many times brighter than the local
+                                         # background (as in Simple RGC); 1.0 turns the check off
     default_um_per_px: float = 0.227     # used for size limits only, when a file has no calibration
     norm_percentiles: tuple = (1.0, 99.8)  # contrast stretch, computed once per image
     msam_tile: int | None = None         # micro-SAM's own internal tiling; None = its default
@@ -274,7 +277,7 @@ def normalize_bounds(plane: np.ndarray, percentiles=(1.0, 99.8), max_samples=4_0
     if flat.size > max_samples:
         flat = flat[:: flat.size // max_samples + 1]
     lo, hi = np.percentile(flat, percentiles)
-    return float(lo), float(hi if hi > lo else lo + 1)
+    return float(lo), float(hi if hi > lo else lo + 1), float(plane.min())
 
 
 def to_uint8(window: np.ndarray, lo: float, hi: float) -> np.ndarray:
@@ -298,8 +301,24 @@ def unbin_labels(labels: np.ndarray, f: int, shape) -> np.ndarray:
     return np.repeat(np.repeat(labels, f, axis=0), f, axis=1)[: shape[0], : shape[1]]
 
 
-def measure(labels: np.ndarray, intensity: np.ndarray) -> dict:
-    """Area, centroid, mean intensity and window-edge contact of every label. numpy only.
+def background_map(win: np.ndarray, block_px: int, percentile: float = 20.0) -> np.ndarray:
+    """Local background: a low percentile of each `block_px` square, spread back over the block.
+
+    Blocks are a few cell diameters wide, so in a field of cells the 20th percentile still lands on
+    the space between them, while it follows slow changes in brightness across the retina."""
+    h, w = win.shape
+    b = max(8, int(block_px))
+    out = np.empty((h, w), np.float32)
+    for y in range(0, h, b):
+        for x in range(0, w, b):
+            blk = win[y:y + b, x:x + b]
+            out[y:y + b, x:x + b] = np.percentile(blk, percentile)
+    return out
+
+
+def measure(labels: np.ndarray, intensity: np.ndarray, background: np.ndarray | None = None) -> dict:
+    """Area, centroid, mean intensity, local background and window-edge contact of every label.
+    numpy only.
 
     Returns arrays indexed 0..n-1 plus `ids` (the original label values) and `compact`, the label
     image renumbered 1..n."""
@@ -309,7 +328,7 @@ def measure(labels: np.ndarray, intensity: np.ndarray) -> dict:
     n = len(ids)
     if n == 0:
         empty = np.zeros(0)
-        return dict(ids=ids, area=empty, cx=empty, cy=empty, mean=empty,
+        return dict(ids=ids, area=empty, cx=empty, cy=empty, mean=empty, bg=empty,
                     touches=np.zeros(0, bool), compact=np.zeros(labels.shape, np.int32))
     fg = inv >= 0
     lab = inv[fg]
@@ -318,11 +337,13 @@ def measure(labels: np.ndarray, intensity: np.ndarray) -> dict:
     cx = np.bincount(lab, weights=xx.ravel()[fg], minlength=n) / area
     cy = np.bincount(lab, weights=yy.ravel()[fg], minlength=n) / area
     mean = np.bincount(lab, weights=intensity.ravel()[fg].astype(float), minlength=n) / area
+    bg = (np.bincount(lab, weights=background.ravel()[fg].astype(float), minlength=n) / area
+          if background is not None else np.zeros(n))
     compact = (inv + 1).reshape(labels.shape).astype(np.int32)
     edge = np.unique(np.concatenate([compact[0], compact[-1], compact[:, 0], compact[:, -1]]))
     touches = np.zeros(n, bool)
     touches[edge[edge > 0] - 1] = True
-    return dict(ids=ids, area=area, cx=cx, cy=cy, mean=mean, touches=touches, compact=compact)
+    return dict(ids=ids, area=area, cx=cx, cy=cy, mean=mean, bg=bg, touches=touches, compact=compact)
 
 
 def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
@@ -330,6 +351,7 @@ def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
     dicts) and a boolean `kept` array aligned with `m`."""
     n = len(m["ids"])
     diam_um = 2 * np.sqrt(m["area"] / np.pi) * um_per_px
+    contrast = m["mean"] / np.maximum(m["bg"], 1.0)
     rows, kept = [], np.zeros(n, bool)
     for i in range(n):
         px, py = tile.x0 + m["cx"][i], tile.y0 + m["cy"][i]
@@ -340,12 +362,16 @@ def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
             reason = "too_small"
         elif diam_um[i] > s.max_diameter_um:
             reason = "too_large"
+        elif contrast[i] < s.min_contrast:
+            reason = "dim"
         else:
             reason = ""
         kept[i] = reason == ""
         rows.append(dict(cell=i + 1, x_px=round(px, 1), y_px=round(py, 1), area_px=int(m["area"][i]),
                          diameter_um=round(float(diam_um[i]), 2),
                          mean_intensity=round(float(m["mean"][i]), 1),
+                         background=round(float(m["bg"][i]), 1),
+                         contrast=round(float(contrast[i]), 3),
                          touches_window=bool(m["touches"][i]), in_core=in_core, kept=kept[i],
                          reason=reason))
     return rows, kept
@@ -440,7 +466,7 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     t0 = time.time()
     img_h, img_w = plane.shape
     win = plane[tile.y0: tile.y0 + tile.h, tile.x0: tile.x0 + tile.w]
-    gray = to_uint8(win, *bounds)
+    gray = to_uint8(win, *bounds[:2])
     um = um_per_px or s.default_um_per_px
     row = dict(sample=tile.sample, image=tile.image, tile=tile.tile, row=tile.row, col=tile.col,
                x0=tile.x0, y0=tile.y0, w=tile.w, h=tile.h, core_x0=tile.core_x0,
@@ -448,13 +474,14 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
                core_px=tile.core_px, um_per_px=um_per_px or "", problem="")
     if win.min() == win.max():                                  # blank (outside the tissue scan)
         z = np.zeros(gray.shape, np.int32)
-        row.update(cells=0, segmented=0, too_small=0, too_large=0, outside_core=0,
-                   cut_by_window=0, skipped_empty=True, seconds=round(time.time() - t0, 2))
+        row.update(cells=0, segmented=0, too_small=0, too_large=0, dim=0, outside_core=0,
+                   cut_by_window=0, tissue_px=0, skipped_empty=True, seconds=round(time.time() - t0, 2))
         return row, [], *_core(tile, gray, z, z)
 
     small = bin_image(gray, s.downsample)
     labels = unbin_labels(np.asarray(segment(small)), s.downsample, gray.shape)
-    m = measure(labels, win)
+    block = 3 * int(math.ceil(s.max_diameter_um / um))
+    m = measure(labels, win, background_map(win, block) if s.min_contrast > 1.0 else None)
     cells, kept = classify(m, tile, um, s)
     compact = m["compact"]
     keep_lut = np.concatenate([[0], np.where(kept, np.arange(1, len(kept) + 1), 0)]).astype(np.int32)
@@ -462,7 +489,9 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     reasons = [c["reason"] for c in cells]
     row.update(cells=int(kept.sum()), segmented=len(cells),
                too_small=reasons.count("too_small"), too_large=reasons.count("too_large"),
-               outside_core=reasons.count("outside_core"),
+               dim=reasons.count("dim"), outside_core=reasons.count("outside_core"),
+               # tissue = anything above the image's black level (stitched scans pad with exactly that)
+               tissue_px=int((_core(tile, win)[0] > bounds[2]).sum()) if len(bounds) > 2 else tile.core_px,
                cut_by_window=cut_by_window(m, kept, tile, img_w, img_h),
                skipped_empty=False, seconds=round(time.time() - t0, 2))
     # outside_core objects belong to a neighbour: leave them out of this tile's pictures
@@ -542,12 +571,15 @@ def fold_images(output, survey_rows: Sequence[dict] | None = None, s: Settings |
         core_px = sum(tiling._as_int(r["core_px"]) for r in got)
         cells = sum(tiling._as_int(r["cells"]) for r in got)
         area = tiling.area_mm2(core_px, um)
+        tissue = tiling.area_mm2(sum(tiling._as_int(r.get("tissue_px")) for r in got), um)
         out.append(dict(
             sample=key[0], image=key[1], cells=cells, tiles=n_planned, tiles_done=len(got),
             core_px=core_px, um_per_px=um or "", area_mm2="" if area is None else round(area, 6),
             cells_per_mm2="" if not area else round(cells / area, 1),
-            **{c: sum(tiling._as_int(r[c]) for r in got)
-               for c in ("segmented", "too_small", "too_large", "cut_by_window")},
+            tissue_mm2="" if tissue is None else round(tissue, 6),
+            cells_per_mm2_tissue="" if not tissue else round(cells / tissue, 1),
+            **{c: sum(tiling._as_int(r.get(c)) for r in got)
+               for c in ("segmented", "too_small", "too_large", "dim", "cut_by_window")},
             seconds=round(sum(tiling._as_float(r["seconds"], 0.0) or 0.0 for r in got), 1),
             model=s.model, engine=s.engine, file=info.get("file", ""),
             counted_at=max(r.get("counted_at", "") for r in got)))
@@ -703,13 +735,14 @@ def main(argv=None):
             q.add_argument(f"--{f}", default=getattr(Settings, f))
         for f in ("channel", "tile_px", "margin_px", "downsample"):
             q.add_argument(f"--{f.replace('_', '-')}", dest=f, type=int, default=getattr(Settings, f))
-        for f in ("min_diameter_um", "max_diameter_um", "default_um_per_px"):
+        for f in ("min_diameter_um", "max_diameter_um", "min_contrast", "default_um_per_px"):
             q.add_argument(f"--{f.replace('_', '-')}", dest=f, type=float, default=getattr(Settings, f))
         q.add_argument("--overwrite", action="store_true")
         q.add_argument("--limit-tiles", type=int, default=None)
     a = p.parse_args(argv)
     s = Settings(**{k: getattr(a, k) for k in ("model", "engine", "checkpoint", "device", "channel",
                                                "tile_px", "margin_px", "downsample", "min_diameter_um",
+                                               "min_contrast",
                                                "max_diameter_um", "default_um_per_px")})
     if a.cmd == "survey":
         rows = survey(a.data, s, a.animals)
