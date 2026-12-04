@@ -170,12 +170,29 @@ def read_queue(rdir) -> list[dict]:
     return tiling.read_csv_rows(Path(rdir) / "queue.csv")
 
 
+def find_source(info: dict, data=None) -> dict:
+    """The survey row of an image, with `file` pointing at a copy under `data` when the recorded
+    path does not exist here (the batch ran on another computer, e.g. HPC3)."""
+    f = Path(info["file"])
+    if f.exists() or data is None:
+        return info
+    data = Path(data).expanduser().resolve()
+    for cand in (data / info["sample"] / f.name, data / f.name):
+        if cand.exists():
+            return {**info, "file": str(cand)}
+    hits = sorted(p for p in data.rglob(f.name) if p.is_file())
+    if len(hits) == 1:
+        return {**info, "file": str(hits[0])}
+    raise FileNotFoundError(f"{f.name} ({info['sample']}) is not in {data}" if not hits else
+                            f"{f.name} is in {data} more than once: {', '.join(map(str, hits[:3]))}")
+
+
 def build_queue(run, n_tiles: int = 50, audit_fraction: float = 0.05, seed: int | None = None,
                 settings: "mb.Settings | None" = None, min_tissue: float = 0.25,
-                progress: bool = True) -> list[dict]:
+                progress: bool = True, data=None) -> list[dict]:
     """Add a round of tiles to `<run>/review/` (see `pick_tiles`). Tiles queued in earlier rounds
-    are not picked again. Reads the original images (the paths in `counts/images.csv`), so run it
-    where the batch ran or where the images are."""
+    are not picked again. Reads the original images at the paths in `counts/images.csv`; when the
+    batch ran on another computer, pass `data`, the local images folder, to find them by name."""
     output = Path(run).expanduser().resolve()
     rdir = output / "review"
     s = settings or mb.Settings()
@@ -202,7 +219,7 @@ def build_queue(run, n_tiles: int = 50, audit_fraction: float = 0.05, seed: int 
         info = images.get((sample, image))
         if not info:
             raise ValueError(f"{sample} {image} is not in counts/images.csv")
-        (src,) = mb.sources_from_survey([info])
+        (src,) = mb.sources_from_survey([find_source(info, data)])
         plane, um = mb.read_plane(src, tiling._as_int(info.get("channel"), s.channel) or s.channel)
         bounds = mb.normalize_bounds(plane, s.norm_percentiles)
         for q in qs:
@@ -600,6 +617,8 @@ def main(argv=None):
     q.add_argument("--audit", type=float, default=0.05, help="share of tiles with nothing to review")
     q.add_argument("--seed", type=int, default=None)
     q.add_argument("--channel", type=int, default=mb.Settings.channel)
+    q.add_argument("--data", default=None,
+                   help="images folder here, when the batch ran elsewhere (paths in images.csv differ)")
     c = sub.add_parser("count", help="agreement per reviewed tile, and counts with reviewed tiles")
     c.add_argument("run")
     st = sub.add_parser("stitch", help="whole-image label TIF")
@@ -608,7 +627,7 @@ def main(argv=None):
     st.add_argument("image")
     a = p.parse_args(argv)
     if a.cmd == "queue":
-        build_queue(a.run, a.tiles, a.audit, a.seed, mb.Settings(channel=a.channel))
+        build_queue(a.run, a.tiles, a.audit, a.seed, mb.Settings(channel=a.channel), data=a.data)
     elif a.cmd == "count":
         rows = count_reviewed(a.run)
         print(f"{len(rows)} reviewed tiles -> {review_dir(a.run) / 'reviewed_tiles.csv'}")

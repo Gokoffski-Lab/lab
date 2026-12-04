@@ -71,15 +71,23 @@ def _run_model(rdir: Path) -> str:
         return "hvit_b_cells"
 
 
+def _annotator():
+    """micro-SAM's 2D annotator: `annotator` in micro-SAM 2, `annotator_2d` in version 1."""
+    import micro_sam.sam_annotator as sa
+    fn = getattr(sa, "annotator", None) or getattr(sa, "annotator_2d", None)
+    if fn is None:
+        raise ImportError("micro_sam.sam_annotator has neither `annotator` nor `annotator_2d`")
+    return fn
+
+
 def open_viewer(t: dict, start: np.ndarray, args, embedding: Path):
     """A napari viewer with the image and the editable cells layer, using micro-SAM's annotator
     when possible. Returns (viewer, cells_layer, using_sam)."""
     import napari
     if not args.no_sam:
         try:
-            from micro_sam.sam_annotator import annotator_2d
             embedding.parent.mkdir(parents=True, exist_ok=True)
-            viewer = _call(annotator_2d, image=t["image"], embedding_path=str(embedding),
+            viewer = _call(_annotator(), image=t["image"], ndim=2, embedding_path=str(embedding),
                            segmentation_result=start.astype(np.uint32), model_type=args.model,
                            checkpoint_path=args.checkpoint, device=args.device,
                            tile_shape=(args.sam_tile, args.sam_tile) if args.sam_tile else None,
@@ -87,8 +95,10 @@ def open_viewer(t: dict, start: np.ndarray, args, embedding: Path):
                            return_viewer=True)
             return viewer, viewer.layers["committed_objects"], True
         except Exception as e:                           # still useful without SAM: paint / erase
-            print(f"micro-SAM tools could not start ({type(e).__name__}: {e}). Opening napari "
-                  "without them: split clusters with Shift-W or by painting.")
+            bar = "!" * 78
+            print(f"\n{bar}\n  micro-SAM tools could not start: {type(e).__name__}: {e}\n"
+                  "  Opening napari WITHOUT them: split clusters with Shift-W or by painting.\n"
+                  f"  (Start with --no-sam to skip this message.)\n{bar}\n", file=sys.stderr)
     viewer = napari.Viewer()
     viewer.add_image(t["image"], name="image")
     return viewer, viewer.add_labels(start.astype(np.uint32), name="cells"), False

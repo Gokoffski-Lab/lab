@@ -83,6 +83,14 @@ class TestReview(unittest.TestCase):
         self.assertEqual({q["round"] for q in rv.read_queue(self.rdir)}, {"1", "2"})
         self.assertEqual(len({q["code"] for q in rv.read_queue(self.rdir)}), 3 + len(again))
 
+    def test_queue_finds_moved_images(self):
+        moved = Path(self.tmp.name) / "elsewhere"
+        self.data.rename(moved)                          # as if the batch ran on HPC3
+        with self.assertRaises(FileNotFoundError):
+            rv.build_queue(self.out, n_tiles=2, progress=False)
+        new = rv.build_queue(self.out, n_tiles=2, progress=False, data=moved)
+        self.assertEqual(len(new), 2)
+
     def test_old_label_format_is_refused(self):
         lab = next((self.out / "labels" / "9001L").glob("*.tif"))
         for f in (self.out / "labels" / "9001L").glob("*.tif"):

@@ -64,6 +64,10 @@ python scripts/review.py queue output-microsam/<run> --tiles 50
 It picks the tiles, shuffles them, names them `T0001`, `T0002`, ... and copies what a reviewer needs into
 `output-microsam/<run>/review/`. **Only that `review/` folder needs to go to the reviewer's computer** (copy it with
 the lab drive or `scp`). A new round is queued only when you run it again; tiles already queued are not picked twice.
+If the batch ran on another computer, add `--data <images folder here>` so the images are found by name.
+
+Expect a lot to review: on the first full retina (about 22,500 counted cells) micro-SAM flagged about 16,500 clusters
+and 8,500 dim objects. Review a sample (50 tiles a round), not every object.
 
 ## 3. Review in napari
 
@@ -105,6 +109,10 @@ the next start opens the first tile not saved yet. Open a tile again with `--cod
 The first open of a tile takes about half a minute on a laptop while micro-SAM prepares it; it is cached in
 `review/embeddings/`. If the micro-SAM tools fail to start, the window opens without them (Shift-W and painting
 still work), or start it that way with `--no-sam`.
+
+If napari cannot open a window at all ("Failed to create context", "Could not initialize GLX"), the computer's
+OpenGL does not work with the conda environment's Qt. This happens on some Linux desktops (Wayland). Review on a
+lab Mac or Windows PC instead, or on an HPC3 Open OnDemand desktop.
 
 ## 4. Counts
 
