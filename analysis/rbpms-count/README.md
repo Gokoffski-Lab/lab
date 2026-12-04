@@ -254,7 +254,7 @@ them with your reviewed Fiji counts (the notebook's section 8) before trusting i
 
 **Every time:** edit the Settings box, run the boxes from top to bottom. Run the **pilot tile** box first and look at
 it: magenta outlines are counted, cyan ones were found but are outside the size limits (`MIN_DIAMETER_UM`,
-`MAX_DIAMETER_UM`) or not bright enough against their local background (`MIN_CONTRAST`, default 1.5; it removes
+`MAX_DIAMETER_UM`) or not bright enough against their local background (`MIN_CONTRAST`, default 2.5; it removes
 the background speckle micro-SAM can outline in dim parts of a retina). Then run the batch. It saves every tile as it goes, so you can stop and start again.
 
 - Images: the same `data/<retina>/` folders. TIFFs are read directly; `.czi`, `.nd2` and `.lif` are read with

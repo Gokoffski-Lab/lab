@@ -23,6 +23,7 @@ OUTPUT=${2:?usage: sbatch -A <account> job.sbatch <images folder> <output folder
 MODEL=${MODEL:-hvit_b_cells}          # override with: MODEL=hvit_l_cells sbatch ...
 ENGINE=${ENGINE:-ais}
 TILE_PX=${TILE_PX:-2048}
+MIN_CONTRAST=${MIN_CONTRAST:-2.5}
 CONDA=${CONDA:-$HOME/miniforge3}       # where Miniforge is installed
 ENV=${ENV:-rbpms-microsam}
 
@@ -31,11 +32,11 @@ PY="$CONDA/envs/$ENV/bin/python"
 [ -x "$PY" ] || { echo "No python at $PY: set CONDA / ENV (see README)"; exit 1; }
 
 echo "host $(hostname)  gpu $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
-echo "repo $(git -C "$REPO" rev-parse --short HEAD)  model $MODEL  engine $ENGINE  tile $TILE_PX"
+echo "repo $(git -C "$REPO" rev-parse --short HEAD)  model $MODEL  engine $ENGINE  tile $TILE_PX  min_contrast $MIN_CONTRAST"
 
 # GPU nodes have no internet: the model weights must already be in ~/.cache/micro_sam (see README).
 export MICROSAM_CACHEDIR=${MICROSAM_CACHEDIR:-$HOME/.cache/micro_sam}
 
 cd "$REPO/analysis/rbpms-count"
 "$PY" scripts/microsam_batch.py run --data "$DATA" --output "$OUTPUT" \
-    --model "$MODEL" --engine "$ENGINE" --tile-px "$TILE_PX" --device cuda
+    --model "$MODEL" --engine "$ENGINE" --tile-px "$TILE_PX" --min-contrast "$MIN_CONTRAST" --device cuda

@@ -81,8 +81,10 @@ class Settings:
     downsample: int = 1                  # 2 halves the resolution before segmenting (faster, for big cells)
     min_diameter_um: float = 8.0         # smaller objects are not counted (debris, nuclei fragments)
     max_diameter_um: float = 30.0        # larger objects are not counted (clumps, vessels)
-    min_contrast: float = 1.5            # a cell must be this many times brighter than the local
-                                         # background (as in Simple RGC); 1.0 turns the check off
+    min_contrast: float = 2.5            # a cell must be this many times brighter than the local
+                                         # background (as in Simple RGC); 1.0 turns the check off.
+                                         # 2.5 separated speckle (<=2.3) from RBPMS cells (>=3.5) on a
+                                         # stitched 0.89 um/px retina; check the pilot's histogram
     default_um_per_px: float = 0.227     # used for size limits only, when a file has no calibration
     norm_percentiles: tuple = (1.0, 99.8)  # contrast stretch, computed once per image
     msam_tile: int | None = None         # micro-SAM's own internal tiling; None = its default
