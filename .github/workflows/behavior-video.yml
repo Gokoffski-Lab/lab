@@ -1,11 +1,23 @@
 name: behavior-video tests
 
+# Acquisition GUI (acquisition/behavior-video) and DeepLabCut analysis pipeline
+# (analysis/behavior-video). Both import the data contract in shared/python/behavior_schema,
+# so a change there runs both. shared.yml tests the schema itself.
+
 on:
   push:
     branches: [main]
-    paths: ["acquisition/behavior-video/**", ".github/workflows/behavior-video.yml"]
+    paths:
+      - "acquisition/behavior-video/**"
+      - "analysis/behavior-video/**"
+      - "shared/python/**"
+      - ".github/workflows/behavior-video.yml"
   pull_request:
-    paths: ["acquisition/behavior-video/**", ".github/workflows/behavior-video.yml"]
+    paths:
+      - "acquisition/behavior-video/**"
+      - "analysis/behavior-video/**"
+      - "shared/python/**"
+      - ".github/workflows/behavior-video.yml"
 
 jobs:
   test:
@@ -13,10 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [shared, acquisition, analysis]
+        path: [acquisition/behavior-video, analysis/behavior-video]
     defaults:
       run:
-        working-directory: acquisition/behavior-video
+        working-directory: ${{ matrix.path }}
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -25,12 +37,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: System libraries (Qt, ffmpeg for the video writer)
-        if: matrix.package == 'acquisition'
+        if: matrix.path == 'acquisition/behavior-video'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: Install
         run: |
-          pip install -e shared
-          if [ -f ${{ matrix.package }}/requirements.txt ]; then pip install -r ${{ matrix.package }}/requirements.txt; fi
-          pip install pytest
+          pip install -e "$GITHUB_WORKSPACE/shared/python"
+          pip install -r requirements.txt pytest
       - name: Test
-        run: cd ${{ matrix.package }} && python -m pytest -q
+        run: python -m pytest -q

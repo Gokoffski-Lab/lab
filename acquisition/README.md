@@ -4,7 +4,7 @@ Code that runs **at the rig**: it records, presents stimuli, or exports straight
 
 | Subproject | What | Language | Status |
 |---|---|---|---|
-| [`behavior-video/`](behavior-video/) | PDCT multi-camera acquisition GUI + DeepLabCut analysis | Python | ✅ active |
+| [`behavior-video/`](behavior-video/) | PDCT multi-camera acquisition GUI (analysis: [`../analysis/behavior-video/`](../analysis/behavior-video/)) | Python | ✅ active |
 | [`stimuli/web/`](stimuli/web/) | iPad rat stimulus (flicker / drifting grating), live at `/stimuli/` | HTML/JS (WebGL) | ✅ active |
 | [`stimuli/ptb/`](stimuli/ptb/) | Psychtoolbox-3 stimuli for ephys sessions | MATLAB | ⏳ missing code |
 | [`ephys/`](ephys/) | Plexon `.pl2` → `.mat` conversion (summaries still missing) | MATLAB | ✅ partial |

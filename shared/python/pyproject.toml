@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lab-shared"
+version = "1.0.0"
+description = "Lab-wide shared Python code: file naming (labnaming) and the behavior-video data contract (behavior_schema)."
+requires-python = ">=3.10"
+
+[tool.setuptools]
+# labnaming reads ../vocab.json relative to its own file, so install editable: pip install -e shared/python
+py-modules = ["labnaming"]
+packages = ["behavior_schema"]
