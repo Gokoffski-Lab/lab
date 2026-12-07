@@ -7,7 +7,7 @@ SOPs, workflows and software documentation for the Gokoffski lab (UC Irvine, Gav
 | Know where my data goes and how to name files | [Data organization](sops/data-organization.md) · [File naming](sops/file-naming.md) |
 | Get onto CRSP | [CRSP access](sops/crsp-access.md) |
 | Run an assay's analysis | [Workflows](workflows/index.md) |
-| Set up a rig or computer | Setup: [PTB-3](setup/ptb3-apple-silicon.md) · [Blackfly S](setup/blackfly-spinnaker.md) · [HPC3](setup/hpc3.md) |
+| Set up a rig or computer | Setup: [PTB-3](setup/ptb3-apple-silicon.md) · [Basler](setup/basler-pylon.md) · [Blackfly S](setup/blackfly-spinnaker.md) · [HPC3](setup/hpc3.md) |
 | Show the rat visual stimulus on the iPad | [Stimulus page](https://gokoffski-lab.github.io/lab/stimuli/) · [Visual stimuli](workflows/visual-stimuli.md) |
 | Fix or add a page | [Getting started](getting-started.md) |
 

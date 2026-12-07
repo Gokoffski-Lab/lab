@@ -9,10 +9,14 @@ rig_id = "rig-1"
 [[cameras]]
 # N-camera by construction (invariant 1). One entry today; add more [[cameras]]
 # tables to add views. `name` is a human label (e.g. "lateral"), not the
-# Spinnaker serial.
+# camera serial.
+# `backend` picks the vendor SDK per camera, so one rig can mix vendors:
+#   "basler"    -> BaslerCamera via pypylon (UserSet saved in pylon Viewer)
+#   "spinnaker" -> SpinnakerCamera via PySpin (UserSet saved in SpinView)
 serial = "REPLACE_WITH_CAMERA_SERIAL"
 name = "lateral"
 user_set = "UserSet1"
+backend = "basler"
 
 [capture]
 fps = 30

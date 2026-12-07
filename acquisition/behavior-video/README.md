@@ -13,13 +13,14 @@ The videos are analysed by [`analysis/behavior-video/`](../../analysis/behavior-
 behavior-video/
 ├── app/          entry point: python -m app
 ├── gui/          PySide6 screens (session setup, recording, review)
-├── capture/      CameraBackend (mock + Spinnaker), capture threads, pre-roll buffer, writer
+├── capture/      CameraBackend (mock, Basler, Spinnaker), capture threads, pre-roll buffer, writer
 ├── paradigms/    Paradigm ABC + PDCT
 ├── storage/      naming, metadata, disk space, staging for transfer
 ├── pose/         PoseProvider stub (no inference yet)
 ├── tests/
 ├── config.toml   every threshold, keymap, path and encoder setting
-├── SPINNAKER_PLAN.md   plan for the real camera backend (needs hardware)
+├── BASLER_PLAN.md     Basler backend design + first-run hardware checklist
+├── SPINNAKER_PLAN.md  plan for the FLIR camera backend (needs hardware)
 └── CLAUDE.md     design, invariants and domain context
 ```
 The file formats it writes (`session_metadata.json`, `trials.csv`, timestamp sidecars) are defined in
@@ -32,12 +33,14 @@ python -m venv .venv && .venv\Scripts\activate      # Windows  (source .venv/bin
 pip install -e ../../shared/python
 pip install -r requirements.txt
 ```
-PySpin comes from the Teledyne Spinnaker SDK download, not PyPI. All tests run without it (mock camera).
+Basler cameras use pypylon (installed by `requirements.txt`; add the pylon Software Suite for pylon Viewer and the GigE driver).
+FLIR cameras use PySpin, which comes from the Teledyne Spinnaker SDK download, not PyPI.
+Each camera picks its SDK with `backend` in `config.toml`. All tests run with no camera attached (mock camera, pylon emulator).
 
 ## Run
 ```bash
 python -m app --mock     # synthetic frames, no camera
-python -m app            # real camera
+python -m app            # real cameras (SDK per camera `backend` in config.toml)
 ```
 
 ## Test

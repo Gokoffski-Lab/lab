@@ -12,12 +12,12 @@ height-resolved velocity come from `y(t)`.
 ## Parts
 | Part | Runs on | Notes |
 |---|---|---|
-| `acquisition/behavior-video/` | Acquisition PC (Windows, i7-7700, no CUDA) | PySide6 GUI, Spinnaker/PySpin, one keypress per trial |
+| `acquisition/behavior-video/` | Acquisition PC (Windows, i7-7700, no CUDA) | PySide6 GUI, Basler (pypylon) or FLIR (PySpin) per camera, one keypress per trial |
 | `analysis/behavior-video/` | Analysis PC (GPU) | DeepLabCut 3.0 (PyTorch). Torch from the cu128 index (see its `CLAUDE.md`) |
 | `shared/python/behavior_schema/` | both | Contract: `session_metadata.json`, `trials.csv`, timestamp sidecars |
 
 Detailed design and invariants: `acquisition/behavior-video/CLAUDE.md`, `analysis/behavior-video/CLAUDE.md`,
-`acquisition/behavior-video/SPINNAKER_PLAN.md`. Open design decisions are listed in the analysis `CLAUDE.md`.
+`acquisition/behavior-video/BASLER_PLAN.md`, `acquisition/behavior-video/SPINNAKER_PLAN.md`. Open design decisions are listed in the analysis `CLAUDE.md`.
 
 ## Install (per part)
 ```bash
@@ -25,7 +25,9 @@ pip install -e shared/python                                  # from the repo ro
 pip install -r acquisition/behavior-video/requirements.txt    # acquisition PC
 pip install -r analysis/behavior-video/requirements.txt       # analysis PC
 ```
-PySpin comes from the Spinnaker SDK download, not PyPI. Run the GUI from `acquisition/behavior-video/`
+Basler: pypylon comes with `requirements.txt`; add the pylon Software Suite ([setup](../setup/basler-pylon.md)).
+FLIR: PySpin comes from the Spinnaker SDK download, not PyPI ([setup](../setup/blackfly-spinnaker.md)).
+Pick the SDK per camera with `backend = "basler"` or `"spinnaker"` in `config.toml`. Run the GUI from `acquisition/behavior-video/`
 with `python -m app` (`--mock` for no camera), and the pipeline from `analysis/behavior-video/` with
 `python -m pipeline <stage>`.
 

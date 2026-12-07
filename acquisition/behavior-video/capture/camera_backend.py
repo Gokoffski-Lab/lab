@@ -1,4 +1,4 @@
-"""Camera abstraction. SpinnakerCamera and MockCamera both implement this.
+"""Camera abstraction. BaslerCamera, SpinnakerCamera and MockCamera implement this.
 
 Every acquisition invariant that mentions "the app must run with zero
 hardware attached" (CLAUDE.md invariant 2) depends on this ABC
@@ -42,7 +42,8 @@ class CameraBackend(ABC):
         """Loads an onboard settings profile (e.g. "UserSet1") and verifies it applied.
 
         Never exposes exposure/gain/ROI/gamma/trigger as editable controls --
-        those are set in SpinView and only loaded here (invariant 7).
+        those are set in the vendor tool (pylon Viewer for Basler, SpinView
+        for FLIR) and only loaded here (invariant 7).
 
         Returns True if the load was verified, False otherwise. Never raises
         for a verification failure; callers decide whether that blocks
