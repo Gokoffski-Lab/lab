@@ -29,6 +29,16 @@ PySpin comes from the Spinnaker SDK download, not PyPI. Run the GUI from `acquis
 with `python -m app` (`--mock` for no camera), and the pipeline from `analysis/behavior-video/` with
 `python -m pipeline <stage>`.
 
+### Or run the analysis pipeline in Docker
+The pipeline also ships as a container image (`cpu` for everything but DeepLabCut, `gpu` with PyTorch
+CUDA 12.8 + DeepLabCut 3), which is the easiest way to get the GPU environment right and the way to run it on
+HPC3 (through Apptainer). See [Docker and Apptainer](../setup/docker.md):
+```bash
+cd analysis/behavior-video
+docker compose run --rm pipeline status
+```
+The acquisition GUI is not containerized: it needs direct access to the GigE cameras and a display.
+
 ## Steps
 !!! note "TODO"
     Write the operator steps: session setup screen → start trial (keypress) → exclusion flags (fall / freeze / no descent) → review → where files land on CRSP.

@@ -49,12 +49,14 @@ nav:
       - PTB-3 on Apple Silicon: setup/ptb3-apple-silicon.md
       - Blackfly S / Spinnaker: setup/blackfly-spinnaker.md
       - UCI HPC3: setup/hpc3.md
+      - Docker and Apptainer: setup/docker.md
   - Decisions:
       - decisions/index.md
       - 0001 One lab monorepo: decisions/0001-monorepo.md
       - 0002 SQLite single writer: decisions/0002-sqlite-single-writer.md
       - 0003 BIDS-style file names: decisions/0003-bids-file-naming.md
       - 0004 Public repo: decisions/0004-public-repo.md
+      - 0005 Containers for analysis: decisions/0005-containers.md
   - Contributing:
       - Working in the monorepo: contributing/monorepo.md
   - Migration status: migration.md

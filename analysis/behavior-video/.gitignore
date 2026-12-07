@@ -9,3 +9,7 @@ dist/
 /derived/
 /archive/
 *.parquet.tmp
+
+# Docker: local working folder and settings for compose.yaml
+/work/
+.env

@@ -1,0 +1,101 @@
+name: behavior-video image
+
+# Container images for the PDCT analysis pipeline (analysis/behavior-video/Dockerfile).
+#   pull request  build the `test` target (runs pytest inside the image), publish nothing
+#   push to main  publish ghcr.io/gokoffski-lab/pdct-analysis:cpu
+#   tag behavior-video-v*   publish cpu + gpu, plus cpu-<version> / gpu-<version> for citing
+#   manual run    publish cpu + gpu
+# Guide: docs/setup/docker.md. Decision: docs/decisions/0005-containers.md.
+
+on:
+  pull_request:
+    paths:
+      - "analysis/behavior-video/**"
+      - "shared/python/**"
+      - "shared/vocab.json"
+      - ".github/workflows/behavior-video-image.yml"
+  push:
+    branches: [main]
+    tags: ["behavior-video-v*"]
+    paths:
+      - "analysis/behavior-video/**"
+      - "shared/python/**"
+      - "shared/vocab.json"
+      - ".github/workflows/behavior-video-image.yml"
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/gokoffski-lab/pdct-analysis
+  DOCKERFILE: analysis/behavior-video/Dockerfile
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and test (target `test`)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ env.DOCKERFILE }}
+          target: test
+          cache-from: type=gha,scope=pdct-cpu
+          cache-to: type=gha,scope=pdct-cpu,mode=max
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, gpu]
+    steps:
+      - name: Decide whether this variant is published
+        id: plan
+        run: |
+          publish=true
+          # The gpu image is several GB; build it for release tags and manual runs only.
+          if [ "${{ matrix.variant }}" = gpu ] && [ "${{ github.ref_type }}" != tag ] && [ "${{ github.event_name }}" != workflow_dispatch ]; then publish=false; fi
+          tags="${IMAGE}:${{ matrix.variant }}"
+          if [ "${{ github.ref_type }}" = tag ]; then
+            version="${GITHUB_REF_NAME#behavior-video-v}"
+            tags="$tags,${IMAGE}:${{ matrix.variant }}-${version}"
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - name: Free disk space for the CUDA image
+        if: steps.plan.outputs.publish == 'true' && matrix.variant == 'gpu'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
+      - uses: actions/checkout@v4
+        if: steps.plan.outputs.publish == 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.plan.outputs.publish == 'true'
+      - uses: docker/login-action@v3
+        if: steps.plan.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push ${{ matrix.variant }}
+        if: steps.plan.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ env.DOCKERFILE }}
+          target: ${{ matrix.variant }}
+          push: true
+          tags: ${{ steps.plan.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=pdct-${{ matrix.variant }}
+          cache-to: ${{ matrix.variant == 'cpu' && 'type=gha,scope=pdct-cpu,mode=max' || '' }}

@@ -28,6 +28,14 @@ pip install -r requirements.txt
 DeepLabCut and torch are not in `requirements.txt`. On the RTX 5070 Ti install torch from the `cu128` index
 (see `CLAUDE.md`, "Hardware and environment").
 
+### Or use Docker
+```bash
+docker compose run --rm pipeline status                       # cpu image, built on first run
+docker compose --profile gpu run --rm pipeline-gpu infer      # NVIDIA GPU + Container Toolkit
+```
+`Dockerfile` (targets `cpu`, `test`, `gpu`) and `compose.yaml` are here; data is mounted from a working folder,
+never copied in. Setup, Windows notes and HPC3/Apptainer: [Docker and Apptainer](https://gokoffski-lab.github.io/lab/setup/docker/).
+
 ## Run
 ```bash
 python -m pipeline status
@@ -39,7 +47,7 @@ python -m pipeline --dry-run run --from manifest --to report     # preview only
 ```bash
 python -m pytest -q
 ```
-CI: `.github/workflows/behavior-video.yml`.
+CI: `.github/workflows/behavior-video.yml` (tests) and `behavior-video-image.yml` (builds and publishes the images).
 
 ## History
 Imported with the acquisition GUI from `winstonaluk/dlc-acquisition`; moved here from
