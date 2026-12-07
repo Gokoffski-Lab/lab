@@ -13,7 +13,9 @@ What the window shows (one 2048 px tile plus its margin):
   background polygons. Not reviewed; tick its eye to see them and Shift-A one back as a cell.
 - **neighbours** (grey, not editable): cells that belong to the next tile, for context.
 - **counting area** (white box): only cells whose centre lies inside it are counted for this
-  tile; the next tile counts the rest.
+  tile; the next tile counts the rest. In a fields run this is the sampling field.
+- **towards centre (ONH)** (yellow line, fields runs only): points from the middle of the field
+  towards the clover centre, labelled with the distance.
 
 Keys (also buttons in the panel on the right); the mouse pointer picks the object:
 - Shift-A  accept the cyan/yellow object as one cell
@@ -134,6 +136,11 @@ def review_tile(rdir: Path, code: str, args, position: str) -> str:
     y0, x0, y1, x1 = t["core"]
     viewer.add_shapes([np.array([[y0, x0], [y1, x1]])], shape_type="rectangle", name="counting area",
                       edge_color="white", face_color="transparent", edge_width=3, opacity=0.6)
+    mark = rv.centre_marker(t["queue"])           # fields runs: which way is the clover centre
+    if mark:
+        viewer.add_shapes([np.array([mark["start"], mark["end"]])], shape_type="line",
+                          name="towards centre (ONH)", edge_color="#ffd400", edge_width=4,
+                          text={"string": [mark["label"]], "color": "#ffd400", "size": 14})
     _one_colour(cells, "magenta", contour=2)       # outlines keep touching cells apart
     viewer.layers.selection.active = cells
     diam = rv.cell_diameter_px(t["um_per_px"], cells=t["cells"])

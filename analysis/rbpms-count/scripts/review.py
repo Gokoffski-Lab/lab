@@ -10,7 +10,10 @@ The workflow, after a batch run of `microsam_batch.py` has written `labels/`, `c
    how many objects need review), shuffles them, and copies everything a reviewer needs into
    `<run>/review/`: the tile image, the automatic labels and the cells table, named by a code
    (`T0001`, ...). The `review/` folder alone can be copied to another computer.
-2. **Review.** In napari a reviewer accepts, deletes or splits the cyan objects (clusters and dim
+   In a fields run (`sampling="fields"`) every field is queued, whole retinas at a time, with the
+   clover centre (ONH) so the review shows which way and how far it is.
+2. **Review.** In Fiji (`review_fiji.groovy`) a reviewer corrects one point per cell, saved as
+   `review/points/<code>.csv`; or in napari a reviewer accepts, deletes or splits the cyan objects (clusters and dim
    objects) and fixes anything else. Saving writes `review/corrected/<code>.tif` (the corrected
    labels: one value per cell) and one line in `review/log.csv`.
 3. **Count.** `count_reviewed` compares each corrected tile with the automatic one and writes
@@ -41,16 +44,23 @@ import tiling  # noqa: E402
 
 QUEUE_COLUMNS = ["code", "round", "pick", "sample", "image", "tile", "x0", "y0", "w", "h",
                  "core_x0", "core_y0", "core_x1", "core_y1", "is_right", "is_bottom",
-                 "um_per_px", "auto_cells", "to_review", "queued_at"]
+                 "um_per_px", "auto_cells", "to_review", "queued_at",
+                 # fields runs only: which field, and where the clover centre (ONH) is, in pixels
+                 # of the whole image, so the review shows which way and how far the centre is
+                 "field", "region", "distance_um", "onh_x", "onh_y"]
+FIJI_LOG_COLUMNS = ["code", "sample", "image", "tile", "reviewer", "saved_at", "seconds",
+                    "auto_cells", "removed", "added", "final_cells", "note"]
+POINT_COLUMNS = ["x_px", "y_px", "origin"]          # origin: auto (kept) or added
 LOG_COLUMNS = ["code", "sample", "image", "tile", "reviewer", "opened_at", "saved_at", "minutes",
                "auto_cells", "final_cells", "kept", "removed", "added", "clusters_split",
                "review_objects", "undecided", "note"]
 AGREEMENT_COLUMNS = ["code", "sample", "image", "tile", "reviewer", "saved_at", "auto_cells",
                      "reviewed_cells", "difference", "matched", "removed", "added", "precision",
-                     "recall", "clusters_split", "review_objects"]
+                     "recall", "clusters_split", "review_objects", "tool"]
 REVIEWED_IMAGE_COLUMNS = ["sample", "image", "tiles", "tiles_reviewed", "auto_cells",
                           "cells", "auto_cells_in_reviewed_tiles", "reviewed_cells_in_reviewed_tiles",
-                          "tissue_mm2", "cells_per_mm2_tissue", "um_per_px"]
+                          "area_mm2", "cells_per_mm2", "tissue_mm2", "cells_per_mm2_tissue",
+                          "um_per_px"]
 FINAL_CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "in_core"]
 MATCH_IOU = 0.5
 
@@ -166,6 +176,36 @@ def pick_tiles(rows: Sequence[dict], n_tiles: int = 50, audit_fraction: float = 
     return picks
 
 
+def is_fields_run(output) -> bool:
+    """Was this run made with `sampling="fields"` (12 fields per clover rather than a grid)?"""
+    import json
+    p = Path(output) / "counts" / "run.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8")).get("settings", {}).get("sampling") == "fields"
+    return (Path(output) / "counts" / "fields.csv").exists()
+
+
+def pick_fields(rows: Sequence[dict], n_tiles: int = 50, seed: int = 0,
+                exclude: Iterable = ()) -> list[tuple[dict, str]]:
+    """In a fields run every field is reviewed: a round takes whole retinas (all of their fields,
+    so a retina's sample is never split over rounds) until the next retina would pass `n_tiles`.
+    At least one retina is taken. Returns [(tile_row, "field")], shuffled."""
+    rng = random.Random(seed)
+    exclude = set(exclude)
+    by_image: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if (r["sample"], r["tile"]) not in exclude:
+            by_image.setdefault((r["sample"], r["image"]), []).append(r)
+    chosen: list[dict] = []
+    for key in sorted(by_image):
+        if chosen and len(chosen) + len(by_image[key]) > n_tiles:
+            break
+        chosen += by_image[key]
+    picks = [(r, "field") for r in chosen]
+    rng.shuffle(picks)
+    return picks
+
+
 def read_queue(rdir) -> list[dict]:
     return tiling.read_csv_rows(Path(rdir) / "queue.csv")
 
@@ -199,18 +239,30 @@ def build_queue(run, n_tiles: int = 50, audit_fraction: float = 0.05, seed: int 
     queue = read_queue(rdir)
     rnd = 1 + max([tiling._as_int(q["round"]) for q in queue] or [0])
     seed = rnd if seed is None else seed
-    picks = pick_tiles(tile_rows(output), n_tiles, audit_fraction, min_tissue, seed,
-                       exclude={(q["sample"], q["tile"]) for q in queue})
+    queued = {(q["sample"], q["tile"]) for q in queue}
+    if is_fields_run(output):            # sampling fields: review all of them, retina by retina
+        picks = pick_fields(tile_rows(output), n_tiles, seed, exclude=queued)
+    else:
+        picks = pick_tiles(tile_rows(output), n_tiles, audit_fraction, min_tissue, seed, exclude=queued)
     if not picks:
         if progress:
             print("No tiles left to queue.")
         return []
     images = {(r["sample"], r["image"]): r for r in tiling.read_csv_rows(output / "counts" / "images.csv")}
+    fields = {(f["sample"], f["tile"]): f for f in
+              tiling.read_csv_rows(output / "counts" / "fields.csv")}
+    centres = {(c["sample"], c["image"]): c for c in
+               tiling.read_csv_rows(output / "counts" / "clover_layout.csv")}
     n0 = len(queue)
     new = []
     for i, (r, pick) in enumerate(picks):
+        f = fields.get((r["sample"], r["tile"]), {})
+        c = centres.get((r["sample"], r["image"]), {})
         new.append(dict({c: r.get(c, "") for c in QUEUE_COLUMNS}, code=f"T{n0 + i + 1:04d}", round=rnd,
-                        pick=pick, auto_cells=r.get("cells", ""), queued_at=_now()))
+                        pick=pick, auto_cells=r.get("cells", ""), queued_at=_now(),
+                        field=f.get("field", ""), region=f.get("region", ""),
+                        distance_um=f.get("distance_um", ""), onh_x=c.get("centre_x", ""),
+                        onh_y=c.get("centre_y", "")))
     # one read per image: write the tile pictures and copy the automatic results
     by_image: dict[tuple, list[dict]] = {}
     for q in new:
@@ -245,7 +297,8 @@ def build_queue(run, n_tiles: int = 50, audit_fraction: float = 0.05, seed: int 
 
 
 def reviewed_codes(rdir) -> set[str]:
-    return {r["code"] for r in tiling.read_csv_rows(Path(rdir) / "log.csv")}
+    rdir = Path(rdir)
+    return {r["code"] for r in tiling.read_csv_rows(rdir / "log.csv") + tiling.read_csv_rows(rdir / "fiji_log.csv")}
 
 
 def next_code(rdir, after: str | None = None) -> str | None:
@@ -292,6 +345,33 @@ def load_tile(rdir, code: str) -> dict:
     corrected = rdir / "corrected" / f"{code}.tif"
     out["corrected"] = _read_tif(corrected).astype(np.uint32) if corrected.exists() else None
     return out
+
+
+def centre_marker(q: dict) -> dict | None:
+    """Where the clover centre (ONH) lies from a field, for the arrow drawn on review images.
+
+    Returns None outside a fields run. Otherwise, in window pixels: `start` and `end` (y, x) of an
+    arrow from the middle of the counting area to its edge, pointing at the centre, the centre
+    itself (`onh`, usually far outside the window), `distance_um` from the field's middle and a
+    `label` such as "ONH 1.24 mm"."""
+    if not str(q.get("onh_x", "")).strip():
+        return None
+    t = tile_from_row(q)
+    oy, ox = float(q["onh_y"]) - t.y0, float(q["onh_x"]) - t.x0
+    cy = (t.core_y0 + t.core_y1) / 2 - t.y0
+    cx = (t.core_x0 + t.core_x1) / 2 - t.x0
+    dy, dx = oy - cy, ox - cx
+    d = math.hypot(dy, dx)
+    um = mb._plausible(q.get("um_per_px"))
+    dist_um = d * um if um else tiling._as_float(q.get("distance_um"))
+    if d < 1:
+        return dict(start=(cy, cx), end=(cy, cx), onh=(oy, ox), distance_um=0.0, label="ONH")
+    # the arrow ends where the ray leaves the counting area (or at the ONH, if that is closer)
+    half_h, half_w = (t.core_y1 - t.core_y0) / 2, (t.core_x1 - t.core_x0) / 2
+    k = min(half_w / abs(dx) if dx else math.inf, half_h / abs(dy) if dy else math.inf, 1.0)
+    label = "ONH" + (f" {dist_um / 1000:.2f} mm" if dist_um else "")
+    return dict(start=(cy, cx), end=(cy + dy * k, cx + dx * k), onh=(oy, ox),
+                distance_um=round(dist_um, 1) if dist_um else "", label=label)
 
 
 def object_at(labels: np.ndarray, y: float, x: float) -> int:
@@ -511,13 +591,47 @@ def save_review(rdir, code: str, final: np.ndarray, reviewer: str, opened_at: st
     return row
 
 
+def read_points(rdir, code: str) -> list[dict]:
+    """The points a reviewer left on one tile in Fiji (`review/points/<code>.csv`)."""
+    return tiling.read_csv_rows(Path(rdir) / "points" / f"{code}.csv")
+
+
+def points_review(rdir, q: dict) -> dict:
+    """Counts of a tile reviewed with points in Fiji (`review_fiji.groovy`): only points inside
+    the counting area count, as for cells drawn in napari."""
+    t = tile_from_row(q)
+    pts = [p for p in read_points(rdir, q["code"])
+           if tiling.tile_owns(t, tiling._as_float(p["x_px"], -1), tiling._as_float(p["y_px"], -1))]
+    auto = [c for c in tiling.read_csv_rows(Path(rdir) / "auto" / f"{q['code']}.csv")
+            if (c.get("status") or mb.STATUS.get(c.get("reason", ""), "")) == "counted"
+            and tiling._truthy(c.get("in_core"))]
+    kept = sum(p.get("origin") == "auto" for p in pts)
+    na, nf = len(auto), len(pts)
+    return dict(auto_cells=na, final_cells=nf, matched=kept, removed=na - kept, added=nf - kept,
+                precision=round(kept / na, 4) if na else "", recall=round(kept / nf, 4) if nf else "",
+                clusters_split="")
+
+
 def count_reviewed(run) -> list[dict]:
-    """Agreement of the automatic count with every reviewed tile -> `review/reviewed_tiles.csv`."""
+    """Agreement of the automatic count with every reviewed tile -> `review/reviewed_tiles.csv`.
+    A tile can be reviewed in napari (corrected labels) or in Fiji (points); the newer counts."""
     rdir = review_dir(run)
     log = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "log.csv"), ("code",))}
+    fiji = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "fiji_log.csv"), ("code",))}
     out = []
     for q in read_queue(rdir):
-        if q["code"] not in log or not (rdir / "corrected" / f"{q['code']}.tif").exists():
+        nap = q["code"] in log and (rdir / "corrected" / f"{q['code']}.tif").exists()
+        fj = q["code"] in fiji and (rdir / "points" / f"{q['code']}.csv").exists()
+        if fj and (not nap or fiji[q["code"]].get("saved_at", "") >= log[q["code"]].get("saved_at", "")):
+            c, lg = points_review(rdir, q), fiji[q["code"]]
+            out.append(dict(code=q["code"], sample=q["sample"], image=q["image"], tile=q["tile"],
+                            reviewer=lg.get("reviewer", ""), saved_at=lg.get("saved_at", ""),
+                            auto_cells=c["auto_cells"], reviewed_cells=c["final_cells"],
+                            difference=c["auto_cells"] - c["final_cells"], matched=c["matched"],
+                            removed=c["removed"], added=c["added"], precision=c["precision"],
+                            recall=c["recall"], clusters_split="", review_objects="", tool="fiji"))
+            continue
+        if not nap:
             continue
         t = load_tile(rdir, q["code"])
         c = compare(t["counted"], t["corrected"], t["tile"], t["clusters"])
@@ -528,7 +642,7 @@ def count_reviewed(run) -> list[dict]:
                         difference=c["auto_cells"] - c["final_cells"], matched=c["matched"],
                         removed=c["removed"], added=c["added"], precision=c["precision"],
                         recall=c["recall"], clusters_split=c["clusters_split"],
-                        review_objects=lg.get("review_objects", "")))
+                        review_objects=lg.get("review_objects", ""), tool="napari"))
     tiling.write_csv_rows(rdir / "reviewed_tiles.csv", AGREEMENT_COLUMNS, out)
     return out
 
@@ -554,12 +668,17 @@ def fold_reviewed(run) -> list[dict]:
         r_in = sum(tiling._as_int(r["reviewed_cells"]) for r in rv)
         cells = auto - a_in + r_in
         tissue = tiling._as_float(info.get("tissue_mm2"))
+        area = tiling._as_float(info.get("area_mm2"))
         out.append(dict(sample=key[0], image=key[1], tiles=len(tiles), tiles_reviewed=len(rv),
                         auto_cells=auto, cells=cells, auto_cells_in_reviewed_tiles=a_in,
-                        reviewed_cells_in_reviewed_tiles=r_in, tissue_mm2=info.get("tissue_mm2", ""),
+                        reviewed_cells_in_reviewed_tiles=r_in, area_mm2=info.get("area_mm2", ""),
+                        cells_per_mm2=round(cells / area, 1) if area else "",
+                        tissue_mm2=info.get("tissue_mm2", ""),
                         cells_per_mm2_tissue=round(cells / tissue, 1) if tissue else "",
                         um_per_px=info.get("um_per_px", "")))
     tiling.write_csv_rows(output / "counts" / "image_counts_reviewed.csv", REVIEWED_IMAGE_COLUMNS, out)
+    if is_fields_run(output):
+        mb.fold_fields(output, {k: tiling._as_int(r["reviewed_cells"]) for k, r in reviewed.items()})
     return out
 
 

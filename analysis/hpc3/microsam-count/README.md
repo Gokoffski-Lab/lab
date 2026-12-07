@@ -29,10 +29,12 @@ behaviour as the notebook. Do the pilot tile and the results/QC sections in the 
 ```bash
 cd ~/lab
 export LAB_GPU_ACCOUNT=<lab GPU account>     # `sbank balance statement -u $USER`; never commit it
-sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais
+sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais_fields
 squeue -u $USER                               # watch it; the log is microsam-count-<jobid>.log
 ```
-Keep images and output on `/pub`, not in home. `MODEL`, `ENGINE`, `TILE_PX`, `MIN_CONTRAST`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
+Keep images and output on `/pub`, not in home. `SAMPLING`, `MODEL`, `ENGINE`, `TILE_PX`, `MIN_CONTRAST`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
+The default `SAMPLING=fields` counts only the 12 sampling fields of each retina (3 per petal; a few minutes per
+retina). For the full count, run `SAMPLING=grid sbatch ...` into another folder (about 15 minutes per retina on a V100).
 If the job runs out of time, submit the same command again: finished tiles are skipped.
 A new model or engine needs a new output folder.
 
@@ -41,9 +43,9 @@ Runs made before 2026-12-04 saved only the counted cells; run again into a new f
 Make the review round on HPC3, where the images are (a login node is enough; it only reads images and copies tiles):
 ```bash
 conda activate rbpms-microsam
-python analysis/rbpms-count/scripts/review.py queue /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais --tiles 50
+python analysis/rbpms-count/scripts/review.py queue /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais_fields --tiles 50
 ```
 Then copy the run to the laptop with `rsync -av hpc3:/pub/<user>/rbpms/output-microsam/ output-microsam/`
-(or only its `review/` folder to a reviewer's computer) and review with `scripts/review_napari.py`; see the
+(or only its `review/` folder to a reviewer's computer) and review with `scripts/review_fiji.groovy` (points) or `scripts/review_napari.py` (outlines); see the
 rbpms-count README. `microsam_count.ipynb` with `OUTPUT_FOLDER` pointing at the run shows results, QC and the
 counts after review.

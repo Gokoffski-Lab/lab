@@ -2,18 +2,23 @@
 
 **Owner:** @winstonaluk · **Projects:** WET-Rat, WET-Pig, DOD (flatmount RBPMS) ·
 **Code:** [`analysis/rbpms-count/`](https://github.com/Gokoffski-Lab/lab/tree/main/analysis/rbpms-count) ·
-**Last verified:** 2026-12-04
+**Last verified:** 2026-12-07
 
 ## What it produces
 Turns RBPMS-stained retinal flat mounts in `data/<retina>/` into per-image, per-retina and per-animal RGC counts
 and densities. [micro-SAM](https://github.com/computational-cell-analytics/micro-sam) (Segment Anything for
-Microscopy 2) outlines every cell tile by tile; a person corrects a sample of tiles in
-[napari](https://napari.org); counts and agreement figures come from the automatic and corrected tiles.
+Microscopy 2) outlines every cell; a person corrects the result with points in Fiji or outlines in
+[napari](https://napari.org); counts and agreement figures come from the automatic and corrected results.
+
+By default (since 2026-12-07) each retina is counted on **12 sampling fields**, 3 per petal of the clover from the
+optic nerve head to the edge (central, mid, peripheral), each 0.146 mm² like one 20x field of the lab's earlier rat
+counts. Every field is reviewed. The full count (every 2048 px tile) is the same pipeline with `sampling = grid`.
 
 ```
-images ─► micro-SAM, every tile (HPC3 GPU) ─► counted cells + objects to review (clusters, dim)
-       ─► review queue (50 tiles a round) ─► napari review (laptop) ─► corrected label TIFs
-       ─► counts with reviewed tiles + agreement per tile ─► (later) fine-tune micro-SAM on the corrected tiles
+images ─► find clover centre + petals ─► 12 fields per retina ─► micro-SAM on the fields (HPC3 GPU or laptop)
+       ─► review queue (all fields, whole retinas, arrow to the ONH) ─► Fiji points or napari outlines
+       ─► reviewed counts per field, region (central/mid/peripheral) and retina
+(later) the same on every tile (sampling = grid) for the full count; fine-tune micro-SAM on corrected tiles
 ```
 
 The Fiji pipeline (`rbpms_count.ipynb`: Simple RGC counts reviewed in Fiji) is **retired** as of 2026-12-04 and kept
@@ -26,6 +31,16 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
   tracking logs; `.gitignore` excludes them.
 
 ## Steps
+0. **Sampling fields** (`scripts/clover.py`, run inside step 1 when `sampling = fields`). On a shrunk copy of each
+   image: tissue = Otsu threshold after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
+   tissue (taken as the ONH); cuts = the 4 directions from the centre with the least tissue between 30% and 85% of
+   the typical radius, at least 40° apart; petal axis = half way between two cuts (if the cuts are shallower than
+   0.2, petals 90° apart where the tissue reaches furthest, layout `sectors`). Petals are lettered a–d clockwise
+   from the one nearest 12 o'clock. Each petal's reach (centre to edge, median over ±10°) is split into thirds;
+   fields 1–3 sit in the middle of each third, at least one field width from the centre, and slide within their
+   third to reach 90% tissue without overlapping another field. Written to `counts/clover_layout.csv`,
+   `counts/fields.csv` and `fields/<retina>/<image>.jpg`. A hand-made layout CSV (`--layout`) overrides the
+   centre and/or petal angles; only changed retinas are re-placed and recounted.
 1. **Automatic count** (`microsam_count.ipynb` sections 1–7, or `python scripts/microsam_batch.py run`; on HPC3
    `analysis/hpc3/microsam-count/job.sbatch`). Each image is tiled with `tiling.py` (2048 px cores that cover the
    image once, plus a margin derived from `MAX_DIAMETER_UM`), contrast-stretched with per-image percentiles and
@@ -39,12 +54,18 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 
    `labels/<retina>/<tile>.tif` holds every object of the padded window, numbered as `cells/<retina>/<tile>.csv`.
    Tiles are appended to `counts/tiles.csv` as they finish, so a run resumes; changed settings need a new folder.
-2. **Review queue** (notebook section 8, or `python scripts/review.py queue <run> --tiles 50`). Picks 50 tiles per
-   round: an equal share per retina, at even steps from fewest to most review objects, plus 5% audit tiles with
+   In a fields run each field is a tile whose core is the field (plus the usual margin), and
+   `counts/field_counts.csv` gives cells and cells/mm² per field.
+2. **Review queue** (notebook section 8, or `python scripts/review.py queue <run> --tiles 50`). Fields run: every
+   field of whole retinas, up to 50 per round, with the clover centre recorded per field (`onh_x`, `onh_y`). Grid
+   run: picks 50 tiles per round: an equal share per retina, at even steps from fewest to most review objects, plus 5% audit tiles with
    nothing flagged; at least a quarter tissue; never a tile from an earlier round. Shuffled, named `T0001`…, and
    copied (8-bit tile image, automatic labels, cells table) into `<run>/review/`, which alone is enough to review on
    another computer.
-3. **Review in napari** (`python scripts/review_napari.py <run> --reviewer <initials>`). One tile per window, with
+3. **Review in Fiji** (`scripts/review_fiji.groovy`, points): yellow points on the counted cells, cyan crosses on
+   the unsure objects, white box = the field, yellow arrow and distance to the ONH. Add, remove or move points;
+   saving writes `review/points/<code>.csv` and a line in `review/fiji_log.csv`. Only points inside the box count.
+   **Or review in napari** (`python scripts/review_napari.py <run> --reviewer <initials>`). One tile per window, with
    micro-SAM's annotator (embeddings cached in `review/embeddings/`) and layers for counted cells (magenta),
    clusters (cyan), dim objects (yellow), neighbours and the counting area. Keys: Shift-A accept as one cell,
    Shift-W automatic split (watershed from brightness peaks at least half a cell apart; cell size from the tile's
@@ -52,9 +73,10 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
    work. Saving writes `review/corrected/<code>.tif` and `.csv` and a line in `review/log.csv` (reviewer, minutes,
    kept, removed, added, clusters split, undecided).
 4. **Counts after review** (notebook section 9, or `python scripts/review.py count <run>`). Compares each corrected
-   tile with micro-SAM's (cells matched at IoU ≥ 0.5, both restricted to cells the tile owns) in
+   tile with micro-SAM's (cells matched at IoU ≥ 0.5, both restricted to cells the tile owns; for Fiji points,
+   automatic points left in place) in
    `review/reviewed_tiles.csv`, and writes `counts/image_counts_reviewed.csv`, where reviewed tiles replace the
-   automatic counts. `python scripts/review.py stitch <run> <retina> <image>` builds one whole-retina label TIF.
+   automatic counts; in a fields run `counts/field_counts.csv` gets the reviewed count per field. `python scripts/review.py stitch <run> <retina> <image>` builds one whole-retina label TIF.
 5. **Fine-tuning** (planned): train micro-SAM on the corrected tiles on HPC3, holding out whole animals, and use the
    new model only if it beats the current one on them.
 
@@ -65,17 +87,21 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 | Tile ledger, image counts | `counts/tiles.csv`, `counts/image_counts.csv` | resumable per-tile record; one row per image, with objects to review |
 | Per-object table | `cells/<retina>/<tile>.csv` | every object: size, contrast, `status` |
 | Labels and overlays | `labels/<retina>/<tile>.tif`, `overlays/<retina>/<tile>.jpg` | all objects of the padded tile; quick look |
+| Clover layout and fields | `counts/clover_layout.csv`, `counts/fields.csv`, `fields/<retina>/<image>.jpg` | fields runs: where the centre, petals and fields are |
+| Field counts | `counts/field_counts.csv` | fields runs: automatic and reviewed cells and density per field |
 | Review round | `review/queue.csv`, `review/images/`, `review/auto/` | what a reviewer needs, by tile code |
-| Corrections | `review/corrected/<code>.tif`, `review/log.csv` | corrected labels (ground truth), who changed what |
+| Corrections | `review/points/<code>.csv` + `review/fiji_log.csv` (Fiji); `review/corrected/<code>.tif` + `review/log.csv` (napari) | corrected points or labels, who changed what |
 | Agreement and counts after review | `review/reviewed_tiles.csv`, `counts/image_counts_reviewed.csv` | precision, recall, reviewed counts |
 | Results | `results/` | per image, retina, animal; figures |
 
 ## QC and verification
+- In a fields run, check every retina's `fields/<retina>/<image>.jpg` (notebook section 5b) before review.
 - Before a batch, the notebook's pilot tile shows counted (magenta) and rejected (cyan) objects and histograms of
   diameter and contrast.
 - `reviewed_tiles.csv` is the check on micro-SAM: precision, recall and count difference per reviewed tile.
 - Tests use synthetic images and a stand-in segmenter (`python -m unittest discover -s analysis/rbpms-count/tests -v`):
-  `test_microsam_batch.py` (tiling, border ownership, statuses, resuming) and `test_review.py` (queue, split, save,
+  `test_microsam_batch.py` (tiling, border ownership, statuses, resuming), `test_clover.py` (cuts, petals, field
+  placement on synthetic clovers, tears, hand layouts, fields runs, Fiji points) and `test_review.py` (queue, split, save,
   agreement, counts after review, stitching). The napari window was checked headless with napari 0.10; the first
   real review must be done on a lab computer.
 
@@ -97,4 +123,4 @@ micro-SAM results can still be compared with these counts in notebook section 10
 ## History
 Moved from `Gokoffski-Lab/rbpms-count`, code only. Whole-image tiling and non-TIFF normalization were integrated on
 `rbpms-count/segment-tifs`. micro-SAM batch counting added 2026-12-01; napari review workflow added and the Fiji
-pipeline retired 2026-12-04.
+pipeline retired 2026-12-04. Sampling fields (3 per clover petal) and Fiji point review added 2026-12-07.
