@@ -76,7 +76,10 @@ def tips_text(points_yx) -> str:
 
 
 def override_from_marks(x: float, y: float, r_px: float, tips_yx, um_per_px: float) -> dict:
-    """A hand layout row (as `clover.plan_fields` takes it) from the marks on screen."""
+    """A hand layout row (as `clover.plan_fields` takes it) from the marks on screen.
+
+    Units: `x`, `y`, `r_px` and `tips_yx` (as (y, x)) are pixels of the FULL-resolution image (the
+    window shows the shrunk image at `scale=f`, so napari's layer data are already full-res)."""
     return dict(centre_x=f"{x:.1f}", centre_y=f"{y:.1f}",
                 onh_radius_um=f"{r_px * um_per_px:.0f}" if r_px > 0 else "",
                 petal_tips=tips_text(tips_yx))
