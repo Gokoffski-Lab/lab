@@ -15,6 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 czi = ["bioio>=1.0", "bioio-czi>=1.0"]
 napari = ["napari[pyqt6]>=0.5", "magicgui>=0.8"]
+microsam = ["micro_sam>=2.0"]  # outline=microsam; or conda install -c conda-forge micro_sam
 test = ["pytest>=8"]
 
 [project.scripts]

@@ -33,6 +33,12 @@ class Params:
     section_thickness_um: float = 0.0  # > 0 adds sigma_ad (axons per nerve, Leon et al. 2000); sections only
     # suggest(): automatic straightening and line placement
     straighten: bool = True
+    # re-centre the automatic centerline where tissue or a second nerve touches the nerve (no guide needed)
+    refine: bool = True
+    # nerve outline: otsu (default, no extra install) or microsam (Segment Anything prompted from the
+    # refined centerline; needs micro_sam installed, see README). microsam implies refine.
+    outline: Literal["otsu", "microsam"] = "otsu"
+    sam_model: str = "hvit_t"
     flip_direction: bool = False  # set when Suggest put the eye (proximal) end on the wrong side
     blur_um: float = 5.0
     pre_offset_um: float = 300.0
