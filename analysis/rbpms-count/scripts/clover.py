@@ -28,7 +28,9 @@ brighter than Otsu's threshold after smoothing.
 
 Every layout can be checked on the overview picture the batch writes, and replaced by hand: list
 `sample, image, centre_x, centre_y, petal_angles, petal_tips` in a CSV and pass it as the layout
-file. `petal_tips` ("x,y;x,y;..." in pixels) is the surest: the fields then run from the centre
+file (or mark them on the image with `mark_clover.py`). `onh_radius_um` makes the optic nerve
+head a disc: the petals then run from its rim, and no field reaches into it. `petal_tips`
+("x,y;x,y;..." in pixels) is the surest: the fields then run from the centre
 to each tip, whatever the tissue outline. Otherwise `petal_angles` (degrees separated by `;`)
 sets the directions and the tissue sets how far each petal reaches; a row with only the centre
 keeps the automatic petals around that centre.
@@ -55,7 +57,8 @@ FIELD_UM = round(math.sqrt(FIELD_AREA_MM2) * 1000)      # the same area as a squ
 PETALS = "abcd"
 REGIONS = {3: ("central", "mid", "peripheral")}
 
-LAYOUT_COLUMNS = ["sample", "image", "centre_x", "centre_y", "petal_angles", "petal_tips", "cut_angles",
+LAYOUT_COLUMNS = ["sample", "image", "centre_x", "centre_y", "onh_radius_um", "petal_angles",
+                  "petal_tips", "cut_angles",
                   "petal_radius_um", "method", "shrink", "note"]
 FIELD_COLUMNS = ["sample", "image", "field", "tile", "petal", "position", "region",
                  "centre_x", "centre_y", "x0", "y0", "x1", "y1", "distance_um", "petal_radius_um",
@@ -72,6 +75,7 @@ class Layout:
     cut_angles: list[float] = field(default_factory=list)
     method: str = "auto"                  # auto (cuts found), sectors (fallback), manual
     note: str = ""
+    onh_radius_px: float = 0.0            # the optic nerve head disc: fields stay outside it
 
 
 # ---------------------------------------------------------------- small helpers
@@ -317,15 +321,18 @@ def place_fields(mask: np.ndarray, f: int, lay: Layout, width: int, height: int,
     out = []
     for i, (angle, reach) in enumerate(zip(lay.petal_angles, lay.petal_radius_px)):
         dx, dy = _direction(angle)
-        band = reach / per_petal
+        # the petal runs from the rim of the ONH (when its radius is given) to the tip
+        rim = lay.onh_radius_px
+        band = max(reach - rim, 0.0) / per_petal
         for k in range(1, per_petal + 1):
             # fields of neighbouring petals must not overlap near the ONH: square fields 90 degrees
-            # apart can only touch when their centres are less than one field width out
-            d_min = field_px
-            d0 = max((k - 0.5) * band, d_min)
+            # apart can only touch when their centres are less than one field width out. And no
+            # corner of a field may reach into the ONH disc.
+            d_min = max(field_px, rim + field_px / math.sqrt(2)) if rim else field_px
+            d0 = max(rim + (k - 0.5) * band, d_min)
             # a field on a tear or past the edge slides along the axis, its centre staying in
             # its own third of the petal, and never onto a field already placed
-            lo, hi = max((k - 1) * band, d_min), k * band
+            lo, hi = max(rim + (k - 1) * band, d_min), rim + k * band
             steps = [d0]
             step = max(field_px / 8, 1.0)
             for j in range(1, 1 + int(band // step)):
@@ -428,6 +435,8 @@ def plan_fields(plane: np.ndarray, um_per_px: float, sample: str, image: str,
     if centre is not None:                       # keep a hand-placed centre exactly as given
         lay.centre_x, lay.centre_y = float(override["centre_x"]), float(override["centre_y"])
     lay.petal_radius_px = [r * f for r in lay.petal_radius_px]
+    onh_um = tiling._as_float((override or {}).get("onh_radius_um"), 0.0) or 0.0
+    lay.onh_radius_px = onh_um / um_per_px
     tips = _points(override.get("petal_tips")) if override else []
     if tips:                    # hand-placed petal tips: fields run from the centre to each tip
         pet = [(_compass(x - lay.centre_x, y - lay.centre_y), math.hypot(x - lay.centre_x, y - lay.centre_y))
@@ -451,7 +460,7 @@ def plan_fields(plane: np.ndarray, um_per_px: float, sample: str, image: str,
                          angle_deg=r["angle_deg"], tissue_fraction=r["tissue_fraction"],
                          moved_um=round(r["moved_px"] * um_per_px, 1), method=lay.method))
     layout_row = dict(sample=sample, image=image, centre_x=round(lay.centre_x, 1),
-                      centre_y=round(lay.centre_y, 1),
+                      centre_y=round(lay.centre_y, 1), onh_radius_um=onh_um or "",
                       petal_angles=";".join(f"{a:.1f}" for a in lay.petal_angles),
                       petal_tips=(override or {}).get("petal_tips", "") if tips else "",
                       cut_angles=";".join(f"{a:.1f}" for a in lay.cut_angles),
@@ -472,6 +481,9 @@ def save_overview(path, picture: dict, fields: Sequence[dict], title: str = "") 
     ax.contour(mask, levels=[0.5], colors=["#4fd0e6"], linewidths=0.8)
     cx, cy = lay.centre_x / f, lay.centre_y / f
     ax.plot([cx], [cy], "+", color="#ff4fd0", ms=14, mew=2)
+    if lay.onh_radius_px:
+        from matplotlib.patches import Circle
+        ax.add_patch(Circle((cx, cy), lay.onh_radius_px / f, fill=False, edgecolor="#ff4fd0", lw=1.2))
     for a, r in zip(lay.petal_angles, lay.petal_radius_px):
         dx, dy = _direction(a)
         ax.plot([cx, cx + dx * r / f], [cy, cy + dy * r / f], color="#ff4fd0", lw=0.8, ls="--")

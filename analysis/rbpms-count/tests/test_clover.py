@@ -23,6 +23,7 @@ for p in (HERE.parent / "scripts", HERE):
         sys.path.insert(0, str(p))
 
 import clover  # noqa: E402
+import mark_clover as mk  # noqa: E402
 import microsam_batch as mb  # noqa: E402
 import review as rv  # noqa: E402
 from test_microsam_batch import disc, fake_segment  # noqa: E402
@@ -237,6 +238,14 @@ class TestFieldsRun(unittest.TestCase):
                progress=False)
         self.assertEqual(calls, [])
 
+    def test_marks_next_to_the_images_are_used(self):
+        ov = mk.override_from_marks(790, 760, 50, [(200, 1050), (1000, 1250), (1150, 400), (350, 250)], UM_PER_PX)
+        mk.write_mark(self.data / "clover_marks.csv", dict(sample="9001L", image="9001L_clover", **ov))
+        mb.run(self.data, self.out, self.s, segment=fake_segment, progress=False)
+        (lay,) = mb.tiling.read_csv_rows(self.out / "counts" / "clover_layout.csv")
+        self.assertEqual(lay["method"], "manual")
+        self.assertEqual(float(lay["onh_radius_um"]), 200)
+
     def test_review_takes_whole_retinas(self):
         new = rv.build_queue(self.out, n_tiles=50, progress=False)
         self.assertEqual(len(new), 12)
@@ -320,6 +329,56 @@ class TestTwoChannelRun(unittest.TestCase):
             (lay,) = mb.tiling.read_csv_rows(out / "counts" / "clover_layout.csv")
             self.assertEqual(lay["method"], "auto")
             self.assertAlmostEqual(float(lay["centre_y"]), 760, delta=25)
+
+
+@unittest.skipIf(scipy is None, "scipy is not installed")
+class TestOnhAndMarks(unittest.TestCase):
+    def test_fields_stay_outside_the_onh_disc(self):
+        img, _, _ = clover_image()
+        r_um = 300.0
+        lay, fields, pic = clover.plan_fields(img, UM_PER_PX, "S", "I", override=dict(
+            centre_x="790", centre_y="760", onh_radius_um=str(r_um)))
+        self.assertEqual(float(lay["onh_radius_um"]), r_um)
+        r = r_um / UM_PER_PX
+        for f in fields:                          # no corner of a field inside the disc
+            nx = min(max(790, f["x0"]), f["x1"])
+            ny = min(max(760, f["y0"]), f["y1"])
+            self.assertGreater(math.hypot(nx - 790, ny - 760), r - 1, f["field"])
+        # the petal runs from the rim: field 1 sits further out than without a disc
+        _, plain, _ = clover.plan_fields(img, UM_PER_PX, "S", "I", override=dict(centre_x="790", centre_y="760"))
+        d = {f["field"]: f["distance_um"] for f in plain}
+        self.assertGreater(next(f for f in fields if f["field"] == "a1")["distance_um"], d["a1"])
+        with tempfile.TemporaryDirectory() as t:
+            self.assertTrue(clover.save_overview(Path(t) / "o.jpg", pic, fields).exists())
+
+    def test_marks_round_trip(self):
+        x, y, r = mk.onh_from_ellipse(mk.ellipse_from_onh(800.0, 750.0, 40.0))
+        self.assertEqual((x, y, r), (800.0, 750.0, 40.0))
+        ov = mk.override_from_marks(x, y, r, [(300, 1300), (1200, 1350)], UM_PER_PX)
+        self.assertEqual(ov["petal_tips"], "1300,300;1350,1200")
+        self.assertEqual(ov["onh_radius_um"], "160")
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "clover_marks.csv"
+            mk.write_mark(p, dict(sample="S", image="I", **ov, marked_by="WL"))
+            mk.write_mark(p, dict(sample="S", image="I", **ov, marked_by="AB"))     # replaces
+            marks = mk.read_marks(p)
+            self.assertEqual(list(marks), [("S", "I")])
+            self.assertEqual(marks[("S", "I")]["marked_by"], "AB")
+            x2, y2, r2, tips = mk.starting_marks(marks[("S", "I")], {}, UM_PER_PX)
+            self.assertEqual((x2, y2, round(r2), tips), (800.0, 750.0, 40, [(300.0, 1300.0), (1200.0, 1350.0)]))
+
+    def test_preview_matches_the_batch_layout(self):
+        img, _, _ = clover_image()
+        shrunk = clover.combine_channels([img], max_px=1024)
+        auto, fields, _ = mk.preview(img.shape, UM_PER_PX, shrunk, None, clover.FIELD_UM)
+        self.assertEqual(auto["method"], "auto")
+        self.assertEqual(len(fields), 12)
+        x, y, r, tips = mk.starting_marks(None, auto, UM_PER_PX)
+        self.assertEqual(len(tips), 4)
+        ov = mk.override_from_marks(x, y, r, tips, UM_PER_PX)
+        lay, fields2, _ = mk.preview(img.shape, UM_PER_PX, shrunk, ov, clover.FIELD_UM)
+        self.assertEqual(lay["method"], "manual")
+        self.assertEqual(len(fields2), 12)
 
 
 class TestSettings(unittest.TestCase):

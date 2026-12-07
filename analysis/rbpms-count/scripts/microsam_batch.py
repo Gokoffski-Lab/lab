@@ -119,7 +119,8 @@ class Settings:
     field_um: float = clover.FIELD_UM    # side of a square field; 382 um = 0.146 mm², one 20x field
     fields_per_petal: int = 3
     field_min_tissue: float = 0.9        # slide a field along its petal until this much is tissue
-    layout: str | None = None            # CSV of hand-placed centres / petal angles (clover.py)
+    layout: str | None = None            # CSV of hand-placed clovers; None = <data>/clover_marks.csv
+                                         # when mark_clover.py wrote one
 
     def margin_for(self, um_per_px: float | None) -> int:
         if self.margin_px is not None:
@@ -653,7 +654,7 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
     tiling.write_csv_rows(output / "counts" / "images.csv", SURVEY_COLUMNS, rows)
     done = set() if overwrite else done_tiles(output)
     placed = {} if overwrite else placed_fields(output)
-    overrides = clover.read_overrides(s.layout) if fields_mode else {}
+    overrides = clover.read_overrides(marks_file(data, s)) if fields_mode else {}
 
     # (source, survey row, tiles to count). In fields mode the tiles of an image without placed
     # fields are None: they are placed once the image is read.
@@ -737,6 +738,17 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
 
 
 # ---------------------------------------------------------------- sampling fields
+MARKS_FILE = "clover_marks.csv"           # written by mark_clover.py, next to the images
+
+
+def marks_file(data, s: Settings) -> Path | None:
+    """The hand-made clover layouts to use: `s.layout`, else `<data>/clover_marks.csv` if any."""
+    if s.layout:
+        return Path(s.layout)
+    p = Path(data).expanduser() / MARKS_FILE
+    return p if p.exists() else None
+
+
 def placed_fields(output) -> dict[tuple[str, str], dict]:
     """Fields already placed in a run: {(sample, image): {"layout": row, "fields": [rows]}}."""
     output = Path(output)
@@ -759,6 +771,8 @@ def _layout_changed(prev: dict, override: dict | None) -> bool:
         a, b = tiling._as_float(a), tiling._as_float(b)
         return a is None or (b is not None and abs(a - b) <= tol)
     if (override.get("petal_tips") or "").strip() != (prev.get("petal_tips") or "").strip():
+        return True
+    if not same(override.get("onh_radius_um"), prev.get("onh_radius_um") or 0):
         return True
     want = clover._angles(override.get("petal_angles"))
     have = clover._angles(prev.get("petal_angles"))

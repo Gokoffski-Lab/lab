@@ -12,13 +12,14 @@ Count retinal ganglion cells (RGCs) in RBPMS-stained retinal flat mounts with
 correct its mistakes by hand, with points in Fiji or outlines in [napari](https://napari.org).
 
 **Sampling first, full count later.** By default each retina is counted on **12 sampling fields**: 3 along each
-petal of the clover, from the centre (optic nerve head) to the edge (central, mid, peripheral), each 0.146 mm²
-(the area of one 20x field in the lab's earlier counts). That is quick to count and quick to review, and gives a
+petal of the clover, from the optic nerve head to the edge (central, mid, peripheral). Field size is a setting:
+1 mm² (`FIELD_UM = 1000`) for pig retinas, 0.146 mm² (382 µm, one 20x field of the earlier counts) for rat. That is quick to count and quick to review, and gives a
 density per retina and per region. The whole retina can be counted later with the same tools (`SAMPLING = "grid"`).
 
 | Step | What happens | Where |
 |---|---|---|
-| **1. Automatic count** | the batch finds each clover's centre and petals, places the 12 fields and lets micro-SAM outline every cell in them. Cells of RGC size and brightness are counted; clusters of touching cells (too large) and faint objects (dim) are kept for review | `microsam_count.ipynb`, or HPC3 for big batches |
+| **0. Mark the clovers** | on each image, drag a circle onto the optic nerve head and click each petal tip; the fields are previewed as you go | `scripts/mark_clover.py` |
+| **1. Automatic count** | the batch uses your marks (or finds each clover's centre and petals itself), places the 12 fields and lets micro-SAM outline every cell in them. Cells of RGC size and brightness are counted; clusters of touching cells (too large) and faint objects (dim) are kept for review | `microsam_count.ipynb`, or HPC3 for big batches |
 | **2. Check the fields** | one picture per retina shows the centre, petals and fields; move a wrong centre or petal by hand | notebook section 5b |
 | **3. Review queue** | every field of whole retinas (50 per round); each image shows an arrow to the clover centre | notebook section 8 |
 | **4. Review** | **Fiji**: add or remove one point per cell (quickest, count only). **napari**: split clusters and fix outlines | `scripts/review_fiji.groovy`, `scripts/review_napari.py` |
@@ -59,6 +60,25 @@ Then run the batch. It saves every tile as it goes, so you can stop and start ag
   counted with different settings. Runs made before the review workflow (December 2026) saved only the counted
   cells, so they must be run again into a new folder before review.
 
+### Marking the clovers (recommended for final counts)
+
+```bash
+python scripts/mark_clover.py data --field-um 1000 --who <your initials>
+```
+
+One napari window per image (all channels combined), in the same environment as napari review (on the Arch
+laptop: `~/venvs/rgc-review/bin/python`):
+
+- **magenta circle** = optic nerve head. Drag it onto the ONH and fit its size with the corner handles. The
+  petals run from its rim and no field reaches into it.
+- **yellow points** = petal tips, one per petal at the far edge of the tissue. Drag to move, + to add, Delete to
+  remove. A wedge or a piece of a clover can have 1–3 petals.
+- **yellow boxes** = the fields, redrawn whenever you move something (orange = less than 90% tissue).
+- **Shift-S** saves and opens the next image; **Shift-R** goes back to the automatic layout.
+
+The marks are saved to `data/clover_marks.csv`, which the batch uses by itself (copy it along with the images,
+e.g. to HPC3). Retinas you have not marked get the automatic layout below.
+
 ### The sampling fields
 
 The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrunk copy of the image:
@@ -74,9 +94,10 @@ The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrun
    (peripheral) sit in the middle of each part, at least one field width from the centre. A field over a tear or
    the edge (less than 90% tissue) slides along the petal, staying in its own third.
 
-Check `fields/<retina>/<image>.jpg` (notebook section 5b) for every retina. To fix one, copy its row from
-`counts/clover_layout.csv` into a CSV of your own (columns `sample, image, centre_x, centre_y, petal_angles,
-petal_tips`). Surest: give the ONH as `centre_x, centre_y` and the tip of each petal as `petal_tips`
+Check `fields/<retina>/<image>.jpg` (notebook section 5b) for every retina. To fix one, mark it with
+`mark_clover.py`, or by hand copy its row from
+`counts/clover_layout.csv` into a CSV of your own (columns `sample, image, centre_x, centre_y, onh_radius_um,
+petal_angles, petal_tips`). Surest: give the ONH as `centre_x, centre_y` and the tip of each petal as `petal_tips`
 (`x,y;x,y;x,y;x,y`, pixels, e.g. read off Fiji's status bar); the fields then run from the centre to each tip.
 Or correct only the centre and/or the petal angles (degrees, 0 = up, 90 = right, separated by `;`). Run again
 with `LAYOUT_FILE` (notebook) or `--layout` (terminal). Only that retina's fields are moved and recounted.

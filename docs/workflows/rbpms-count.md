@@ -11,8 +11,8 @@ Microscopy 2) outlines every cell; a person corrects the result with points in F
 [napari](https://napari.org); counts and agreement figures come from the automatic and corrected results.
 
 By default (since 2026-12-07) each retina is counted on **12 sampling fields**, 3 per petal of the clover from the
-optic nerve head to the edge (central, mid, peripheral), each 0.146 mm² like one 20x field of the lab's earlier rat
-counts. Every field is reviewed. The full count (every 2048 px tile) is the same pipeline with `sampling = grid`.
+optic nerve head to the edge (central, mid, peripheral): 1 mm² fields for pig, 0.146 mm² (one 20x field of the
+earlier counts) for rat. Every field is reviewed. The full count (every 2048 px tile) is the same pipeline with `sampling = grid`.
 
 ```
 images ─► find clover centre + petals ─► 12 fields per retina ─► micro-SAM on the fields (HPC3 GPU or laptop)
@@ -31,7 +31,12 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
   tracking logs; `.gitignore` excludes them.
 
 ## Steps
-0. **Sampling fields** (`scripts/clover.py`, run inside step 1 when `sampling = fields`). On a shrunk copy of each
+0. **Mark the clovers** (`python scripts/mark_clover.py <data> --field-um 1000 --who <initials>`, napari). Per
+   image, all channels combined: a circle dragged onto the ONH (centre and radius) and one point per petal tip,
+   with a live preview of the fields; Shift-S saves to `<data>/clover_marks.csv`, which the batch uses by itself.
+   Fields then run from the ONH rim to each tip and never reach into the disc. Unmarked retinas get the
+   automatic layout below.
+   **Sampling fields** (`scripts/clover.py`, run inside step 1 when `sampling = fields`). On a shrunk copy of each
    image: tissue = all channels combined (each scaled to its 99.5th percentile, brightest wins); in a stitched scan, inside the non-padding area, above the lower 3-level Otsu threshold of log intensity (slide / dim / bright tissue), otherwise above Otsu's threshold, after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
    tissue (taken as the ONH); cuts = the 4 directions from the centre with the least tissue between 30% and 85% of
    the typical radius, at least 40° apart; petal axis = half way between two cuts (if the cuts are shallower than
@@ -40,7 +45,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
    fields 1–3 sit in the middle of each third, at least one field width from the centre, and slide within their
    third to reach 90% tissue without overlapping another field. Written to `counts/clover_layout.csv`,
    `counts/fields.csv` and `fields/<retina>/<image>.jpg`. A hand-made layout CSV (`--layout`) overrides the
-   centre, petal angles or petal tips (fields then run from the centre to each tip); only changed retinas are re-placed and recounted.
+   centre, ONH radius, petal angles or petal tips (fields then run from the ONH rim to each tip); only changed retinas are re-placed and recounted.
 1. **Automatic count** (`microsam_count.ipynb` sections 1–7, or `python scripts/microsam_batch.py run`; on HPC3
    `analysis/hpc3/microsam-count/job.sbatch`). Each image is tiled with `tiling.py` (2048 px cores that cover the
    image once, plus a margin derived from `MAX_DIAMETER_UM`), contrast-stretched with per-image percentiles and

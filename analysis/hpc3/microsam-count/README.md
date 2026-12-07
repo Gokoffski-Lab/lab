@@ -32,9 +32,10 @@ export LAB_GPU_ACCOUNT=<lab GPU account>     # `sbank balance statement -u $USER
 sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais_fields
 squeue -u $USER                               # watch it; the log is microsam-count-<jobid>.log
 ```
-Keep images and output on `/pub`, not in home. `SAMPLING`, `MODEL`, `ENGINE`, `TILE_PX`, `MIN_CONTRAST`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
+Keep images and output on `/pub`, not in home. `SAMPLING`, `FIELD_UM` (1000 = 1 mm² fields for pig, 382 for rat), `MODEL`, `ENGINE`, `TILE_PX`, `MIN_CONTRAST`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
 The default `SAMPLING=fields` counts only the 12 sampling fields of each retina (3 per petal; a few minutes per
-retina). For the full count, run `SAMPLING=grid sbatch ...` into another folder (about 15 minutes per retina on a V100).
+retina). Clover marks made with `mark_clover.py` (`clover_marks.csv` in the images folder) are used by
+themselves: copy that file to HPC3 with the images. For the full count, run `SAMPLING=grid sbatch ...` into another folder (about 15 minutes per retina on a V100).
 If the job runs out of time, submit the same command again: finished tiles are skipped.
 A new model or engine needs a new output folder.
 
