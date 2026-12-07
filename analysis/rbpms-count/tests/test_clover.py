@@ -124,10 +124,25 @@ class TestLayout(unittest.TestCase):
 
     def test_dim_tissue_counts_in_a_stitched_scan(self):
         img, m, _ = clover_image()
-        img[1000:][m[1000:]] = 3                    # dim, but not the padding (0) of the scan
-        lay, _, _ = self.plan(img)
+        rng = np.random.default_rng(2)
+        scan = np.zeros(m.shape, bool)               # the scanned area: a staircase of tiles
+        for y in range(0, 1500, 250):
+            for x in range(0, 1600, 250):
+                if m[y:y + 250, x:x + 250].any():
+                    scan[y:y + 250, x:x + 250] = True
+        img[scan & ~m] = 4 + rng.integers(0, 3, int((scan & ~m).sum()))       # slide
+        low = np.zeros(m.shape, bool); low[1000:] = True
+        img[low & m] = 25 + rng.integers(0, 8, int((low & m).sum()))         # dim lower part
+        lay, fields, pic = self.plan(img)
         self.assertEqual(lay["method"], "auto")
         self.assertAlmostEqual(float(lay["centre_y"]), 760, delta=25)
+        self.assertAlmostEqual(float(lay["centre_x"]), 790, delta=25)
+        # the tissue, not the scan: few slide pixels count as tissue, the dim part does
+        f = pic["f"]
+        small_m = clover.shrink(m.astype(np.float32), f) > 0.5
+        small_scan = clover.shrink((scan & ~m).astype(np.float32), f) > 0.5
+        self.assertLess(pic["mask"][small_scan].mean(), 0.2)   # closing bridges the narrow cut ends
+        self.assertGreater(pic["mask"][small_m & (clover.shrink(low.astype(np.float32), f) > 0.5)].mean(), 0.9)
 
     def test_tissue_without_padding_uses_a_threshold(self):
         img, m, _ = clover_image()

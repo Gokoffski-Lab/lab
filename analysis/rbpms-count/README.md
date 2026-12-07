@@ -63,8 +63,9 @@ Then run the batch. It saves every tile as it goes, so you can stop and start ag
 
 The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrunk copy of the image:
 
-1. **Tissue**: all channels combined. In a stitched scan everything that is not the black padding around the
-   tissue is tissue, however dim; otherwise what is brighter than Otsu's threshold. The largest piece is the retina.
+1. **Tissue**: all channels combined. In a stitched scan, the black padding is never tissue, and inside the scan
+   tissue is split from the slide at the lower of two Otsu levels (slide / dim / bright), so a dim part of a retina
+   still counts; without padding, what is brighter than Otsu's threshold. The largest piece is the retina.
 2. **Centre**: the centre of mass of the tissue, taken as the optic nerve head.
 3. **Petals**: the 4 cuts are the 4 directions from the centre with the least tissue; each petal's axis is half way
    between two cuts. Petals are lettered **a-d clockwise from the one nearest 12 o'clock** in the image. If the

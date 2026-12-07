@@ -32,7 +32,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 
 ## Steps
 0. **Sampling fields** (`scripts/clover.py`, run inside step 1 when `sampling = fields`). On a shrunk copy of each
-   image: tissue = all channels combined (each scaled to its 99.5th percentile, brightest wins); in a stitched scan everything but the black padding, otherwise Otsu threshold after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
+   image: tissue = all channels combined (each scaled to its 99.5th percentile, brightest wins); in a stitched scan, inside the non-padding area, above the lower 3-level Otsu threshold of log intensity (slide / dim / bright tissue), otherwise above Otsu's threshold, after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
    tissue (taken as the ONH); cuts = the 4 directions from the centre with the least tissue between 30% and 85% of
    the typical radius, at least 40° apart; petal axis = half way between two cuts (if the cuts are shallower than
    0.2, petals 90° apart where the tissue reaches furthest, layout `sectors`). Petals are lettered a–d clockwise

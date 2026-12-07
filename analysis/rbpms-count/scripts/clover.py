@@ -21,9 +21,10 @@ stitched retina can be counted and reviewed on 12 small fields first and in full
 Petals are lettered a-d clockwise, starting with the one nearest 12 o'clock in the image. Angles
 are compass angles in degrees: 0 = up, 90 = right.
 
-In a stitched scan, everything outside the tissue is padding at exactly the black level: then
-all that is not padding is tissue, however dim. Otherwise the tissue is what is brighter than
-Otsu's threshold after smoothing.
+In a stitched scan, the padding around the scanned area is exactly the black level and is never
+tissue; inside the scan, tissue is what is brighter than the lower of 3-level Otsu thresholds on log
+intensity (slide / dim tissue / bright tissue), so a dimly stained third still counts as tissue. Without padding, the tissue is what is
+brighter than Otsu's threshold after smoothing.
 
 Every layout can be checked on the overview picture the batch writes, and replaced by hand: list
 `sample, image, centre_x, centre_y, petal_angles, petal_tips` in a CSV and pass it as the layout
@@ -123,6 +124,31 @@ def combine_channels(planes, max_px: int = 1024) -> tuple[np.ndarray, int]:
     return out.astype(np.float32), f
 
 
+def otsu3_low(values: np.ndarray, bins: int = 64) -> float:
+    """The lower of the two thresholds that split `values` into 3 classes best (multi-level Otsu).
+
+    Inside a stitched scan there are 3 levels: slide, dimly stained tissue and brightly stained
+    tissue. A 2-class split puts the dim tissue with the slide; the lower 3-class threshold keeps
+    it as tissue. Without a dim part, the classes are slide and two levels of tissue, and the lower
+    threshold still separates the slide."""
+    hist, edges = np.histogram(values, bins=bins)
+    mids = (edges[:-1] + edges[1:]) / 2
+    w = np.cumsum(hist).astype(float)
+    m = np.cumsum(hist * mids)
+    tot_w, tot_m = w[-1], m[-1]
+    best, arg = -1.0, 0
+    for i in range(bins - 2):
+        for j in range(i + 1, bins - 1):
+            w0, w1, w2 = w[i], w[j] - w[i], tot_w - w[j]
+            if min(w0, w1, w2) <= 0:
+                continue
+            m0, m1, m2 = m[i] / w0, (m[j] - m[i]) / w1, (tot_m - m[j]) / w2
+            score = w0 * m0 ** 2 + w1 * m1 ** 2 + w2 * m2 ** 2
+            if score > best:
+                best, arg = score, i
+    return float(edges[arg + 1])
+
+
 def otsu(values: np.ndarray, bins: int = 256) -> float:
     hist, edges = np.histogram(values, bins=bins)
     mids = (edges[:-1] + edges[1:]) / 2
@@ -158,9 +184,14 @@ def tissue_mask(plane: np.ndarray, um_per_px: float, max_px: int = 1024,
         return z, z, f, small
     padding = small <= black + 1e-6 * max(1.0, float(small.max()) - black)
     if padding.mean() >= 0.02:
-        # a stitched scan: everything outside the tissue is padding at exactly the black level,
-        # so all that is not padding is tissue, however dim (a threshold cut off dim thirds)
-        raw = ndi.binary_opening(~padding, iterations=1)
+        # a stitched scan: the padding (exactly the black level) is never tissue. Inside the scan,
+        # tissue is split from the slide at the lower 3-level Otsu threshold of log intensity, so
+        # a dimly stained part of a retina stays tissue (a 2-level split puts it with the slide)
+        scan = ndi.binary_erosion(~padding, iterations=1)
+        lg = np.log1p(np.maximum(sm - black, 0))
+        inside = lg[scan]
+        raw = scan & (lg > otsu3_low(inside)) if inside.size >= 16 else scan
+        raw = ndi.binary_opening(raw, iterations=1)
     else:
         raw = sm > otsu(vals)
     mask = raw
