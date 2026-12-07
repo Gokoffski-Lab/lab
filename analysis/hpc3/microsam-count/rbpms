@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+# rbpms: submit and watch micro-SAM RGC counting jobs (job.sbatch) on UCI HPC3, and start VSCode on a
+# compute node. Same commands on the laptop and on an HPC3 login node: on the laptop each command runs on
+# HPC3 over `ssh hpc3`, and `fetch` / `vscode` also do their laptop half (rsync, ~/.ssh/config).
+#
+#   rbpms setup                          one time, on HPC3: config file + ~/bin/rbpms link
+#   rbpms update                         pull the latest main into ~/lab
+#   rbpms submit <images> <output> [opts] update, then sbatch job.sbatch     (rbpms submit -h)
+#   rbpms status [jobid]                 your jobs: queued, running, recent; one job in detail
+#   rbpms logs [jobid] [-f]              a job's log (default: the latest job); -f follows it
+#   rbpms cancel [jobid]                 scancel (default: the latest job), after asking
+#   rbpms fetch [jobid] [--counts] [dest] laptop: copy a job's output folder here with rsync
+#   rbpms vscode start [--gpu] [--time 4:00:00] | status | stop
+#                                        RCIC's VSCode-on-a-compute-node job (never on a login node)
+#
+# Lab accounts are read from ~/.config/lab-hpc3.env on HPC3 (made by `rbpms setup`). The repo is
+# public: never commit account names.
+set -euo pipefail
+
+HOST=${RBPMS_HOST:-hpc3}                                  # ssh alias of HPC3, laptop side
+CONFIG=${RBPMS_CONFIG:-$HOME/.config/lab-hpc3.env}
+STATE=${RBPMS_STATE:-$HOME/.local/state/rbpms}            # jobs.tsv: what each job was submitted with
+LOGS=${RBPMS_LOGS:-$HOME/rbpms-logs}                      # job logs (small, so in home, not /pub)
+VSCODE_SCRIPT=${RBPMS_VSCODE_SCRIPT:-/opt/rcic/scripts/vscode-sshd.sh}
+
+die() { echo "rbpms: $*" >&2; exit 1; }
+on_hpc3() {
+    command -v sbatch >/dev/null 2>&1 && return
+    [ -n "${RBPMS_REMOTE:-}" ] || return 1          # laptop
+    [ -f /etc/profile ] && . /etc/profile >/dev/null 2>&1 || true   # non-login ssh shell: get Slurm on PATH
+    command -v sbatch >/dev/null 2>&1 || die "no sbatch on $(hostname)"
+}
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
+# --- laptop side -------------------------------------------------------------------------------------
+RPATH='$HOME/lab/analysis/hpc3/microsam-count/rbpms'
+remote() {  # run this script on HPC3 with the same arguments (-t: so cancel can ask, logs -f can stop)
+    local q; q=$(printf ' %q' "$@")
+    ssh -t "$HOST" "[ -x $RPATH ] || { echo 'No ~/lab on HPC3: clone the lab repo there'; exit 1; }; RBPMS_REMOTE=1 $RPATH$q"
+}
+remote_quiet() { local q; q=$(printf ' %q' "$@"); ssh "$HOST" "RBPMS_REMOTE=1 $RPATH$q"; }
+
+laptop_fetch() {
+    local job="" counts=0 dest=""
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --counts) counts=1 ;;
+            -h|--help) echo "rbpms fetch [jobid] [--counts] [dest]  (--counts: only counts/ and review/)"; return ;;
+            [0-9]*) [ -z "$job" ] && job=$1 || dest=$1 ;;
+            *) dest=$1 ;;
+        esac; shift
+    done
+    local out; out=$(remote_quiet where ${job:+"$job"}) || die "could not look up the job on HPC3"
+    [ -n "$out" ] || die "no output folder recorded for that job"
+    dest=${dest:-output-microsam/$(basename "$out")}
+    mkdir -p "$dest"
+    echo "rsync $HOST:$out/ -> $dest/"
+    if [ $counts = 1 ]; then
+        rsync -av --include='counts/***' --include='review/***' --exclude='*' "$HOST:$out/" "$dest/"
+    else
+        rsync -av "$HOST:$out/" "$dest/"
+    fi
+}
+
+ssh_config_block() {  # $1 node  $2 port  $3 remote user
+    cat <<EOF
+# >>> rbpms vscode (rewritten by 'rbpms vscode start'; RCIC: rcic.uci.edu/account/login.html#using-vscode)
+Host hpc3-*
+  HostName %h
+  Port $2
+  ProxyJump $HOST
+  User $3
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking no
+# <<< rbpms vscode
+EOF
+}
+
+laptop_vscode() {
+    local sub=${1:-}
+    if [ "$sub" != start ]; then remote vscode "$@"; return; fi
+    remote vscode "$@" || return
+    local info node port user
+    info=$(remote_quiet vscode endpoint) || die "the VSCode job did not report a node and port"
+    read -r node port user <<<"$info"
+    [ -n "$port" ] || die "the VSCode job did not report a node and port"
+    local cfg=$HOME/.ssh/config; mkdir -p "$HOME/.ssh"; touch "$cfg"
+    if grep -q '^Host hpc3-\*' "$cfg" && ! grep -q '^# >>> rbpms vscode' "$cfg"; then
+        echo "Your ~/.ssh/config already has a 'Host hpc3-*' block that rbpms did not write."
+        echo "Set its Port to $port, or delete it and run 'rbpms vscode start' again."
+    else
+        cp "$cfg" "$cfg.rbpms.bak"
+        { sed '/^# >>> rbpms vscode/,/^# <<< rbpms vscode/d' "$cfg.rbpms.bak"; ssh_config_block "$node" "$port" "$user"; } >"$cfg"
+        chmod 600 "$cfg"
+        echo "~/.ssh/config: Host hpc3-* now uses port $port (backup in ~/.ssh/config.rbpms.bak)."
+    fi
+    echo
+    echo "VSCode: Remote-SSH: Connect to Host... -> $node"
+    echo "Then open ~/lab/analysis/rbpms-count/microsam_count.ipynb and pick the rbpms-microsam kernel."
+    echo "When done: close the remote window AND run 'rbpms vscode stop' (the job bills until cancelled)."
+}
+
+# --- HPC3 side ---------------------------------------------------------------------------------------
+REPO=${RBPMS_REPO:-$HOME/lab}
+JOB=$REPO/analysis/hpc3/microsam-count/job.sbatch
+
+load_config() {
+    [ -f "$CONFIG" ] || die "no $CONFIG: run 'rbpms setup' on HPC3 first"
+    set -a; # shellcheck disable=SC1090
+    . "$CONFIG"; set +a                  # exported, so optional MODEL=... defaults reach job.sbatch
+    [ -n "${LAB_GPU_ACCOUNT:-}" ] || die "LAB_GPU_ACCOUNT is empty in $CONFIG"
+}
+
+setup() {
+    mkdir -p "$(dirname "$CONFIG")" "$STATE" "$LOGS" "$HOME/bin"
+    if [ ! -f "$CONFIG" ]; then
+        cat >"$CONFIG" <<'EOF'
+# rbpms / lab HPC3 settings. Private: this file stays on HPC3 and is never committed.
+# Your accounts: sbank balance statement -u $USER
+LAB_GPU_ACCOUNT=
+LAB_CPU_ACCOUNT=
+# Optional defaults for `rbpms submit`:
+# MODEL=hvit_b_cells
+# FIELD_UM=1000
+EOF
+        chmod 600 "$CONFIG"
+        echo "Wrote $CONFIG: fill in LAB_GPU_ACCOUNT and LAB_CPU_ACCOUNT (accounts: sbank balance statement -u \$USER)."
+    else
+        echo "$CONFIG already exists."
+    fi
+    ln -sf "$REPO/analysis/hpc3/microsam-count/rbpms" "$HOME/bin/rbpms"
+    echo "Linked ~/bin/rbpms. Logs go to $LOGS."
+    command -v sbank >/dev/null && sbank balance statement -u "$USER" 2>/dev/null | head -20 || true
+}
+
+update() {
+    git -C "$REPO" diff --quiet && git -C "$REPO" diff --cached --quiet \
+        || die "$REPO has uncommitted changes; commit or stash them first (git -C $REPO status)"
+    local before; before=$(git -C "$REPO" rev-parse --short HEAD)
+    git -C "$REPO" fetch -q origin main
+    git -C "$REPO" checkout -q main 2>/dev/null || git -C "$REPO" checkout -q -b main origin/main
+    git -C "$REPO" merge -q --ff-only origin/main || die "main has diverged from origin/main in $REPO"
+    local after; after=$(git -C "$REPO" rev-parse --short HEAD)
+    if [ "$before" = "$after" ]; then echo "~/lab: main $after (already latest)"
+    else echo "~/lab: $before -> main $after"; git -C "$REPO" log --oneline "$before..$after" -- analysis/rbpms-count analysis/hpc3 | head -10; fi
+}
+
+submit_help() {
+    cat <<EOF
+rbpms submit <images folder> <output folder> [options]
+  --sampling fields|grid   fields (default) = 12 sampling fields per retina; grid = whole retina
+  --field-um N             field side in um: 1000 for pig (default), 382 for rat
+  --model NAME             micro-SAM model (default hvit_b_cells)
+  --min-contrast X         (default 2.5)
+  --time HH:MM:SS          time limit (default 08:00:00 from job.sbatch)
+  --test                   sbatch --test-only: check the request, queue nothing
+  --no-update              submit the code as it is in ~/lab, without pulling main
+A new model or engine needs a new output folder. Re-submitting the same command resumes a run.
+EOF
+}
+
+submit() {
+    local data="" output="" test=0 do_update=1 time="" ; local -a envs=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -h|--help) submit_help; return ;;
+            --sampling) envs+=("SAMPLING=$2"); shift ;;
+            --field-um) envs+=("FIELD_UM=$2"); shift ;;
+            --model) envs+=("MODEL=$2"); shift ;;
+            --engine) envs+=("ENGINE=$2"); shift ;;
+            --tile-px) envs+=("TILE_PX=$2"); shift ;;
+            --min-contrast) envs+=("MIN_CONTRAST=$2"); shift ;;
+            --time) time=$2; shift ;;
+            --test) test=1 ;;
+            --no-update) do_update=0 ;;
+            -*) die "unknown option $1 (rbpms submit -h)" ;;
+            *) if [ -z "$data" ]; then data=$1; elif [ -z "$output" ]; then output=$1; else die "extra argument $1"; fi ;;
+        esac; shift
+    done
+    [ -n "$data" ] && [ -n "$output" ] || { submit_help; exit 1; }
+    load_config
+    case $data in /*) ;; *) data=$PWD/$data ;; esac
+    case $output in /*) ;; *) output=$PWD/$output ;; esac
+    [ $do_update = 1 ] && update
+    mkdir -p "$STATE" "$LOGS"
+    local -a args=(-A "$LAB_GPU_ACCOUNT" --parsable --output="$LOGS/microsam-count-%j.log")
+    [ -n "$time" ] && args+=(--time="$time")
+    [ $test = 1 ] && args+=(--test-only)
+    local commit; commit=$(git -C "$REPO" rev-parse --short HEAD)
+    # job.sbatch finds the repo from the submit directory, so submit from ~/lab.
+    local out
+    out=$(cd "$REPO" && env ${envs[@]+"${envs[@]}"} sbatch "${args[@]}" "$JOB" "$data" "$output" 2>&1) \
+        || die "sbatch failed: $out"
+    if [ $test = 1 ]; then echo "$out"; echo "(test only: nothing was queued)"; return; fi
+    local id=${out%%;*}
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$(date '+%F %T')" "$commit" "$data" "$output" "${envs[*]:-defaults}" >>"$STATE/jobs.tsv"
+    echo "Submitted job $id  (code $commit, ${envs[*]:-default settings})"
+    echo "  images $data"
+    echo "  output $output"
+    echo "  log    $LOGS/microsam-count-$id.log"
+    echo "Watch it: rbpms status   rbpms logs -f"
+}
+
+latest_job() {
+    [ -s "$STATE/jobs.tsv" ] || { echo "rbpms: no jobs submitted with rbpms yet; give a job id" >&2; exit 1; }
+    tail -1 "$STATE/jobs.tsv" | cut -f1
+}
+job_row() { awk -F'\t' -v j="$1" '$1==j' "$STATE/jobs.tsv" 2>/dev/null | tail -1; }
+
+status() {
+    if [ $# -gt 0 ]; then
+        local id=$1 row; row=$(job_row "$id")
+        [ -n "$row" ] && echo "$row" | awk -F'\t' '{print "job "$1"  submitted "$2"  code "$3"\n  images "$4"\n  output "$5"\n  settings "$6}'
+        sacct -j "$id" -X --format=JobID,State,Elapsed,Timelimit,NodeList%15,ExitCode
+        if squeue -h -j "$id" 2>/dev/null | grep -q .; then
+            local log=$LOGS/microsam-count-$id.log
+            [ -f "$log" ] && { echo "--- last lines of $log"; tail -n 5 "$log"; }
+        elif command -v seff >/dev/null; then seff "$id" | sed -n '/^State/,$p'; fi
+        return
+    fi
+    echo "== queued / running"
+    squeue -u "$USER" -o '%.10i %.12j %.9P %.8T %.10M %.10l %R'
+    echo
+    echo "== last 7 days"
+    sacct -u "$USER" -S "now-7days" -X --format=JobID,JobName%14,State,Elapsed,Start,End | grep -v '^ *[0-9]*\.' || true
+    echo
+    echo "PENDING reasons: Priority/Resources = waiting for a GPU (normal); QOSMax*/AssocGrp* = account limits."
+}
+
+logs() {
+    local id="" follow=0
+    for a in "$@"; do case $a in -f) follow=1 ;; *) id=$a ;; esac; done
+    id=${id:-$(latest_job)}
+    local log=$LOGS/microsam-count-$id.log
+    [ -f "$log" ] || log=$REPO/microsam-count-$id.log          # jobs submitted without rbpms
+    [ -f "$log" ] || die "no log for job $id yet (still pending?): rbpms status $id"
+    if [ $follow = 1 ]; then echo "(Ctrl-C stops following; the job keeps running)"; tail -n 30 -f "$log"; else tail -n 40 "$log"; fi
+}
+
+cancel() {
+    local id=${1:-}; [ -n "$id" ] || id=$(latest_job)
+    squeue -h -j "$id" -o '%i %j %T %M' 2>/dev/null | grep -q . || die "job $id is not queued or running"
+    squeue -j "$id" -o '%.10i %.14j %.8T %.10M'
+    read -r -p "Cancel job $id? Finished tiles are kept; re-submit to resume. [y/N] " ok
+    [ "$ok" = y ] || [ "$ok" = Y ] || { echo "Not cancelled."; return; }
+    scancel "$id" && echo "Cancelled $id."
+}
+
+where() {  # output folder of a job, for laptop `fetch`
+    local id=${1:-} row; [ -n "$id" ] || id=$(latest_job); row=$(job_row "$id")
+    [ -n "$row" ] || die "job $id was not submitted with rbpms"
+    echo "$row" | cut -f5
+}
+
+# VSCode on a compute node (RCIC's only allowed way: rcic.uci.edu/account/login.html#using-vscode)
+vscode_job() { [ -s "$STATE/vscode.job" ] && cat "$STATE/vscode.job"; }
+
+vscode() {
+    local sub=${1:-status}; shift || true
+    case $sub in
+        start)
+            local gpu=0 time=04:00:00 cpus=4
+            while [ $# -gt 0 ]; do case $1 in --gpu) gpu=1 ;; --time) time=$2; shift ;; --cpus) cpus=$2; shift ;; *) die "unknown option $1" ;; esac; shift; done
+            local old; old=$(vscode_job || true)
+            if [ -n "$old" ] && squeue -h -j "$old" 2>/dev/null | grep -q .; then
+                echo "VSCode job $old is already running; reusing it ('rbpms vscode stop' ends it)."
+            else
+                load_config
+                [ -x "$VSCODE_SCRIPT" ] || [ -f "$VSCODE_SCRIPT" ] || die "no $VSCODE_SCRIPT on this cluster"
+                local -a args=(--parsable --time="$time" --cpus-per-task="$cpus")
+                if [ $gpu = 1 ]; then args+=(-A "$LAB_GPU_ACCOUNT" -p gpu --gres=gpu:1)
+                else [ -n "${LAB_CPU_ACCOUNT:-}" ] || die "LAB_CPU_ACCOUNT is empty in $CONFIG"; args+=(-A "$LAB_CPU_ACCOUNT" -p standard); fi
+                mkdir -p "$STATE" "$LOGS"
+                local id; id=$(cd "$LOGS" && sbatch "${args[@]}" "$VSCODE_SCRIPT") || die "sbatch failed"
+                id=${id%%;*}; echo "$id" >"$STATE/vscode.job"
+                echo "Submitted VSCode job $id ($( [ $gpu = 1 ] && echo GPU || echo CPU ), $cpus CPUs, $time)."
+            fi
+            local id; id=$(vscode_job)
+            echo -n "Waiting for it to start"
+            for _ in $(seq 1 120); do
+                [ "$(squeue -h -j "$id" -o %T 2>/dev/null)" = RUNNING ] && [ -s "$LOGS/vscode-sshd-$id.out" ] \
+                    && grep -q '^ *Port' "$LOGS/vscode-sshd-$id.out" && break
+                squeue -h -j "$id" 2>/dev/null | grep -q . || die "job $id ended: see $LOGS/vscode-sshd-$id.out"
+                echo -n "."; sleep 5
+            done; echo
+            vscode endpoint >/dev/null || die "job $id is not running yet: 'rbpms vscode status', then start again to reuse it"
+            sed -n '/^ *Host /,/^ *$/p' "$LOGS/vscode-sshd-$id.out"
+            ;;
+        endpoint)
+            local id; id=$(vscode_job) || die "no VSCode job"
+            local f=$LOGS/vscode-sshd-$id.out
+            [ -s "$f" ] || die "no $f yet"
+            local node port
+            node=$(awk '/^ *HostName/{print $2; exit}' "$f"); port=$(awk '/^ *Port/{print $2; exit}' "$f")
+            [ -n "$node" ] && [ -n "$port" ] || die "no HostName/Port in $f"
+            echo "$node $port $USER"
+            ;;
+        status)
+            local id; id=$(vscode_job || true)
+            [ -n "$id" ] || { echo "No VSCode job started with rbpms."; return; }
+            squeue -h -j "$id" 2>/dev/null | grep -q . \
+                && { squeue -j "$id" -o '%.10i %.9P %.8T %.10M %.10l %R'; vscode endpoint || true; } \
+                || echo "VSCode job $id is not running."
+            ;;
+        stop)
+            local id; id=$(vscode_job || true)
+            [ -n "$id" ] && squeue -h -j "$id" 2>/dev/null | grep -q . || { echo "No VSCode job running."; return; }
+            scancel "$id" && rm -f "$STATE/vscode.job" && echo "Cancelled VSCode job $id."
+            ;;
+        *) die "rbpms vscode start [--gpu] [--time H:MM:SS] [--cpus N] | status | stop" ;;
+    esac
+}
+
+# --- dispatch ----------------------------------------------------------------------------------------
+cmd=${1:-help}; shift || true
+case $cmd in
+    -h|--help|help) usage; exit ;;
+esac
+if ! on_hpc3; then
+    case $cmd in
+        fetch) laptop_fetch "$@" ;;
+        vscode) laptop_vscode "$@" ;;
+        setup|update|submit|status|logs|cancel|where) remote "$cmd" "$@" ;;
+        *) die "unknown command $cmd (rbpms help)" ;;
+    esac
+    exit
+fi
+case $cmd in
+    setup) setup ;;
+    update) update ;;
+    submit) submit "$@" ;;
+    status) status "$@" ;;
+    logs) logs "$@" ;;
+    cancel) cancel "$@" ;;
+    where) where "$@" ;;
+    vscode) vscode "$@" ;;
+    fetch) die "run 'rbpms fetch' on the laptop: it copies from HPC3 to there" ;;
+    *) die "unknown command $cmd (rbpms help)" ;;
+esac
