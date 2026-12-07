@@ -1,0 +1,49 @@
+# microsam-count: micro-SAM RGC counts on an HPC3 GPU
+
+Runs the batch step of [`analysis/rbpms-count/microsam_count.ipynb`](../../rbpms-count/) on one GPU, with
+[`microsam_batch.py run`](../../rbpms-count/scripts/microsam_batch.py). Same inputs, outputs and resume
+behaviour as the notebook. Do the pilot tile and the results/QC sections in the notebook.
+
+**In:** a folder of images, one sub-folder per retina (`<images>/1001L/*.tif`), on `/pub` or `/dfs*`.
+**Out:** `<output>/counts/image_counts.csv`, per-tile `cells/`, `labels/`, `overlays/` (see the rbpms-count README).
+
+## One-time setup (login node)
+1. Miniforge in your home folder: `bash Miniforge3-Linux-x86_64.sh -b -p ~/miniforge3` (about 15 GB of the
+   50 GB home quota with this environment). Installing it on `/pub` (BeeGFS) is not recommended: the installer's
+   many small-file writes stalled there and overloaded the login node.
+2. Clone this repo into `~/lab`.
+3. Create the environment with the CUDA build of PyTorch. Login nodes have no GPU, so tell conda to pretend:
+   copy `analysis/rbpms-count/environment-microsam.yml` to e.g. `~/setup/environment-microsam-gpu.yml`,
+   uncomment its `pytorch=*=cuda*` and `cuda-version=12` lines, then
+   ```bash
+   CONDA_OVERRIDE_CUDA=12.4 ~/miniforge3/bin/mamba env create -f ~/setup/environment-microsam-gpu.yml
+   ```
+4. Download the model weights on the login node (GPU nodes have no internet); they go to `~/.cache/micro_sam`:
+   ```bash
+   cd ~/lab/analysis/rbpms-count
+   ~/miniforge3/envs/rbpms-microsam/bin/python -c "import sys; sys.path.insert(0,'scripts'); \
+     import microsam_batch as mb; [mb.load_segmenter(mb.Settings(model=m, device='cpu')) for m in ('hvit_t_cells','hvit_b_cells')]"
+   ```
+
+## Run
+```bash
+cd ~/lab
+export LAB_GPU_ACCOUNT=<lab GPU account>     # `sbank balance statement -u $USER`; never commit it
+sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais
+squeue -u $USER                               # watch it; the log is microsam-count-<jobid>.log
+```
+Keep images and output on `/pub`, not in home. `MODEL`, `ENGINE`, `TILE_PX`, `MIN_CONTRAST`, `CONDA` and `ENV` can be set in front of `sbatch` to override the defaults.
+If the job runs out of time, submit the same command again: finished tiles are skipped.
+A new model or engine needs a new output folder.
+
+Runs made before 2026-12-04 saved only the counted cells; run again into a new folder before review.
+
+Make the review round on HPC3, where the images are (a login node is enough; it only reads images and copies tiles):
+```bash
+conda activate rbpms-microsam
+python analysis/rbpms-count/scripts/review.py queue /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais --tiles 50
+```
+Then copy the run to the laptop with `rsync -av hpc3:/pub/<user>/rbpms/output-microsam/ output-microsam/`
+(or only its `review/` folder to a reviewer's computer) and review with `scripts/review_napari.py`; see the
+rbpms-count README. `microsam_count.ipynb` with `OUTPUT_FOLDER` pointing at the run shows results, QC and the
+counts after review.

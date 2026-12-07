@@ -16,7 +16,7 @@ default camera backend. FLIR cameras still work through [Spinnaker](blackfly-spi
   timestamp, which also comes from the camera.
 
 ## Config
-In `acquisition/config.toml`, each `[[cameras]]` entry sets its SDK:
+In `acquisition/behavior-video/config.toml`, each `[[cameras]]` entry sets its SDK:
 
 ```toml
 [[cameras]]
@@ -29,7 +29,7 @@ backend = "basler"      # or "spinnaker" for a FLIR camera
 ## Test without a camera
 `pytest` runs the Basler backend against pylon's built-in camera emulator (`PYLON_CAMEMU=1`).
 
-Design notes and the first-run hardware checklist: `acquisition/behavior-video/acquisition/acquisition/BASLER_PLAN.md`.
+Design notes and the first-run hardware checklist: `acquisition/behavior-video/BASLER_PLAN.md`.
 
 !!! note "TODO"
     Add the camera model(s), NIC settings and GPIO trigger wiring for Plexon sync once the rig is set up.

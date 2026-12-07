@@ -4,6 +4,7 @@ Code that runs **on recorded data** (analysis PC, laptops or HPC3), never at the
 
 | Subproject | What | Language | Status |
 |---|---|---|---|
+| [`behavior-video/`](behavior-video/) | PDCT DeepLabCut pipeline: trial video → `y(t)` descent kinematics | Python | ✅ active |
 | [`rbpms-count/`](rbpms-count/) | Automated RBPMS⁺ RGC counting in flatmounts, with manual review in Fiji | Fiji (Groovy) + Python notebook | ✅ active |
 | [`axq/`](axq/) | Optic nerve CTB axon density after crush (napari panel, CLI, Fiji v2 macro) | Python | 🧪 experimental |
 | [`clover-warp/`](clover-warp/) | Reconstruct clover flatmounts by registering petals to the in vivo angiogram | Python | 🧪 experimental |
@@ -12,5 +13,5 @@ Code that runs **on recorded data** (analysis PC, laptops or HPC3), never at the
 | [`hpc3/`](hpc3/) | UCI HPC3 SLURM job templates | Bash / SLURM | ⏳ to build |
 | [`simple-rgc/`](simple-rgc/) | First Simple RGC counting workflow | Fiji + Bash | 🗄️ retired (→ rbpms-count) |
 
-Behavior-video analysis (DeepLabCut) lives with its acquisition app in
-[`../acquisition/behavior-video/analysis/`](../acquisition/behavior-video/analysis/), because the two share a schema.
+`behavior-video/` reads what [`../acquisition/behavior-video/`](../acquisition/behavior-video/) records. The two share
+only the data contract in [`../shared/python/behavior_schema/`](../shared/python/behavior_schema/).

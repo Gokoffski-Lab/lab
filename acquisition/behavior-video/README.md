@@ -1,44 +1,51 @@
-# behavior-video: PDCT acquisition + analysis
+# behavior-video: PDCT acquisition GUI
 
 > **Status:** ✅ active · **Owner:** @winstonaluk · **Language:** Python ≥3.10 ·
-> **Runs on:** acquisition PC (Windows, no CUDA) / analysis PC (GPU) ·
+> **Runs on:** acquisition PC (Windows, no CUDA) ·
 > **Docs:** [Behavior video workflow](https://gokoffski-lab.github.io/lab/workflows/behavior-video-pdct/)
 
-Multi-camera behavior video for the **PDCT (Pole Descent Cliff Task)**, and VCA through the same pipeline.
-The acquisition GUI attaches animal/session metadata when each file is written. The analysis pipeline turns
-the video into `y(t)`, the rat's height on the pole over time.
+Multi-camera behavior video for the **PDCT (Pole Descent Cliff Task)**. The GUI attaches animal/session
+metadata when each trial file is written, and reduces each trial to one keypress.
+The videos are analysed by [`analysis/behavior-video/`](../../analysis/behavior-video/) (DeepLabCut → `y(t)`).
 
 ## Layout
 ```
 behavior-video/
-├── shared/schema/   contract between the two apps (session_metadata.json, trials.csv, timestamps)
-├── acquisition/     PySide6 GUI + Basler (pypylon) / FLIR (PySpin) capture → acquisition/CLAUDE.md
-├── analysis/        DeepLabCut 3.0 (PyTorch) pipeline          → analysis/CLAUDE.md
-├── QUESTIONS.md     open design questions (referenced by TODO(QUESTIONS.md) tags in code)
-└── notes/           record of the initial unattended build (prompt + report)
+├── app/          entry point: python -m app
+├── gui/          PySide6 screens (session setup, recording, review)
+├── capture/      CameraBackend (mock, Basler, Spinnaker), capture threads, pre-roll buffer, writer
+├── paradigms/    Paradigm ABC + PDCT
+├── storage/      naming, metadata, disk space, staging for transfer
+├── pose/         PoseProvider stub (no inference yet)
+├── tests/
+├── config.toml   every threshold, keymap, path and encoder setting
+├── BASLER_PLAN.md     Basler backend design + first-run hardware checklist
+├── SPINNAKER_PLAN.md  plan for the FLIR camera backend (needs hardware)
+└── CLAUDE.md     design, invariants and domain context
 ```
-`shared/schema/` here is internal to this subproject. The lab-wide naming helpers are in the repo root's `shared/`.
+The file formats it writes (`session_metadata.json`, `trials.csv`, timestamp sidecars) are defined in
+[`shared/python/behavior_schema/`](../../shared/python/behavior_schema/), the contract with the analysis pipeline.
 
 ## Install
 ```bash
 cd acquisition/behavior-video
 python -m venv .venv && .venv\Scripts\activate      # Windows  (source .venv/bin/activate on macOS/Linux)
-pip install -e shared
-pip install -r acquisition/requirements.txt          # acquisition PC
-pip install -r analysis/requirements.txt             # analysis PC; torch from the cu128 index, see analysis/CLAUDE.md
+pip install -e ../../shared/python
+pip install -r requirements.txt
 ```
 Basler cameras use pypylon (installed by `requirements.txt`; add the pylon Software Suite for pylon Viewer and the GigE driver).
 FLIR cameras use PySpin, which comes from the Teledyne Spinnaker SDK download, not PyPI.
-Each camera picks its SDK with `backend` in `acquisition/config.toml`. All tests run with no camera attached (mock camera, pylon emulator).
+Each camera picks its SDK with `backend` in `config.toml`. All tests run with no camera attached (mock camera, pylon emulator).
 
 ## Run
 ```bash
-python -m app            # from acquisition/: launches the acquisition GUI
+python -m app --mock     # synthetic frames, no camera
+python -m app            # real cameras (SDK per camera `backend` in config.toml)
 ```
 
 ## Test
 ```bash
-cd shared && pytest -q && cd ../acquisition && pytest -q && cd ../analysis && pytest -q
+python -m pytest -q
 ```
 Linux CI needs `QT_QPA_PLATFORM=offscreen`. CI: `.github/workflows/behavior-video.yml`.
 

@@ -1,0 +1,17 @@
+# Build context allowlist for analysis/behavior-video/Dockerfile (paths are relative to the repo root).
+# Everything is excluded except the code the image needs, so recordings, caches and derived outputs that
+# happen to sit inside a checkout can never be copied into an image.
+*
+!shared/vocab.json
+!shared/python/
+!analysis/behavior-video/
+
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.venv
+analysis/behavior-video/archive/
+analysis/behavior-video/cache/
+analysis/behavior-video/derived/
+analysis/behavior-video/dlc_project/
+analysis/behavior-video/work/
