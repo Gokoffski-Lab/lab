@@ -118,11 +118,38 @@ class TestLayout(unittest.TestCase):
         img, m, _ = clover_image()
         rbpms = img.copy()
         rbpms[1000:][m[1000:]] = 3                  # the lower part has almost no RBPMS signal
-        alone, _, _ = self.plan(rbpms)
         both, _, _ = self.plan(rbpms, shrunk=clover.combine_channels([rbpms, img]))
         self.assertEqual(both["method"], "auto")
         self.assertAlmostEqual(float(both["centre_y"]), 760, delta=25)
-        self.assertGreater(abs(float(alone["centre_y"]) - 760), 60)   # RBPMS alone misses it
+
+    def test_dim_tissue_counts_in_a_stitched_scan(self):
+        img, m, _ = clover_image()
+        img[1000:][m[1000:]] = 3                    # dim, but not the padding (0) of the scan
+        lay, _, _ = self.plan(img)
+        self.assertEqual(lay["method"], "auto")
+        self.assertAlmostEqual(float(lay["centre_y"]), 760, delta=25)
+
+    def test_tissue_without_padding_uses_a_threshold(self):
+        img, m, _ = clover_image()
+        img[~m] = 20 + np.random.default_rng(1).integers(0, 10, int((~m).sum()))   # slide, no padding
+        lay, fields, _ = self.plan(img)
+        self.assertEqual(lay["method"], "auto")
+        self.assertAlmostEqual(float(lay["centre_x"]), 790, delta=25)
+
+    def test_hand_placed_petal_tips(self):
+        img, _, _ = clover_image()
+        tips = "1300,300;1350,1200;300,1300;250,250"
+        lay, fields, _ = self.plan(img, override=dict(centre_x="790", centre_y="760", petal_tips=tips))
+        self.assertEqual(lay["method"], "manual")
+        self.assertEqual(lay["petal_tips"], tips)
+        # a = the tip nearest 12 o'clock (upper left here, 313 deg), then clockwise (upper right)
+        ang = [float(a) for a in lay["petal_angles"].split(";")]
+        self.assertLess(clover._circ_dist(ang[0], clover._compass(-540, -510)), 1)
+        self.assertLess(clover._circ_dist(ang[1], clover._compass(510, -460)), 1)
+        reach = math.hypot(540, 510) * UM_PER_PX
+        a3 = next(f for f in fields if f["field"] == "a3")
+        self.assertAlmostEqual(a3["petal_radius_um"], reach, delta=5)
+        self.assertTrue(2 * reach / 3 < a3["distance_um"] < reach)
 
     def test_field_slides_off_a_tear(self):
         img, _, _ = clover_image()

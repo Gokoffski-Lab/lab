@@ -63,8 +63,8 @@ Then run the batch. It saves every tile as it goes, so you can stop and start ag
 
 The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrunk copy of the image:
 
-1. **Tissue**: all channels combined (each scaled to its own brightness; the RBPMS channel alone misses dim parts
-   of a retina), smoothed, split at Otsu's threshold; the largest piece is the retina.
+1. **Tissue**: all channels combined. In a stitched scan everything that is not the black padding around the
+   tissue is tissue, however dim; otherwise what is brighter than Otsu's threshold. The largest piece is the retina.
 2. **Centre**: the centre of mass of the tissue, taken as the optic nerve head.
 3. **Petals**: the 4 cuts are the 4 directions from the centre with the least tissue; each petal's axis is half way
    between two cuts. Petals are lettered **a-d clockwise from the one nearest 12 o'clock** in the image. If the
@@ -74,8 +74,10 @@ The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrun
    the edge (less than 90% tissue) slides along the petal, staying in its own third.
 
 Check `fields/<retina>/<image>.jpg` (notebook section 5b) for every retina. To fix one, copy its row from
-`counts/clover_layout.csv` into a CSV of your own (columns `sample, image, centre_x, centre_y, petal_angles`),
-correct the centre (pixels) and/or the petal angles (degrees, 0 = up, 90 = right, separated by `;`), and run again
+`counts/clover_layout.csv` into a CSV of your own (columns `sample, image, centre_x, centre_y, petal_angles,
+petal_tips`). Surest: give the ONH as `centre_x, centre_y` and the tip of each petal as `petal_tips`
+(`x,y;x,y;x,y;x,y`, pixels, e.g. read off Fiji's status bar); the fields then run from the centre to each tip.
+Or correct only the centre and/or the petal angles (degrees, 0 = up, 90 = right, separated by `;`). Run again
 with `LAYOUT_FILE` (notebook) or `--layout` (terminal). Only that retina's fields are moved and recounted.
 
 A piece of a clover (one wedge, no cuts) or a retina whose optic nerve head is not at its centre of mass needs a

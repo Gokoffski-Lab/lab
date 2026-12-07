@@ -21,9 +21,16 @@ stitched retina can be counted and reviewed on 12 small fields first and in full
 Petals are lettered a-d clockwise, starting with the one nearest 12 o'clock in the image. Angles
 are compass angles in degrees: 0 = up, 90 = right.
 
+In a stitched scan, everything outside the tissue is padding at exactly the black level: then
+all that is not padding is tissue, however dim. Otherwise the tissue is what is brighter than
+Otsu's threshold after smoothing.
+
 Every layout can be checked on the overview picture the batch writes, and replaced by hand: list
-`sample, image, centre_x, centre_y, petal_angles` (angles separated by `;`) in a CSV and pass it
-as the layout file. A row with only the centre keeps the automatic petals around that centre.
+`sample, image, centre_x, centre_y, petal_angles, petal_tips` in a CSV and pass it as the layout
+file. `petal_tips` ("x,y;x,y;..." in pixels) is the surest: the fields then run from the centre
+to each tip, whatever the tissue outline. Otherwise `petal_angles` (degrees separated by `;`)
+sets the directions and the tissue sets how far each petal reaches; a row with only the centre
+keeps the automatic petals around that centre.
 
 numpy + scipy only, so it runs without a GPU and in the tests.
 """
@@ -47,7 +54,7 @@ FIELD_UM = round(math.sqrt(FIELD_AREA_MM2) * 1000)      # the same area as a squ
 PETALS = "abcd"
 REGIONS = {3: ("central", "mid", "peripheral")}
 
-LAYOUT_COLUMNS = ["sample", "image", "centre_x", "centre_y", "petal_angles", "cut_angles",
+LAYOUT_COLUMNS = ["sample", "image", "centre_x", "centre_y", "petal_angles", "petal_tips", "cut_angles",
                   "petal_radius_um", "method", "shrink", "note"]
 FIELD_COLUMNS = ["sample", "image", "field", "tile", "petal", "position", "region",
                  "centre_x", "centre_y", "x0", "y0", "x1", "y1", "distance_um", "petal_radius_um",
@@ -149,7 +156,13 @@ def tissue_mask(plane: np.ndarray, um_per_px: float, max_px: int = 1024,
     if vals.size < 16:
         z = np.zeros(small.shape, bool)
         return z, z, f, small
-    raw = sm > otsu(vals)
+    padding = small <= black + 1e-6 * max(1.0, float(small.max()) - black)
+    if padding.mean() >= 0.02:
+        # a stitched scan: everything outside the tissue is padding at exactly the black level,
+        # so all that is not padding is tissue, however dim (a threshold cut off dim thirds)
+        raw = ndi.binary_opening(~padding, iterations=1)
+    else:
+        raw = sm > otsu(vals)
     mask = raw
     r = max(1, int(round(close_um / um)))
     yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
@@ -341,6 +354,20 @@ def read_overrides(path) -> dict[tuple[str, str], dict]:
             if r.get("sample") and r.get("image")}
 
 
+def _points(text) -> list[tuple[float, float]]:
+    """"x,y;x,y;..." -> [(x, y), ...]"""
+    out = []
+    for p in str(text or "").split(";"):
+        xy = [v for v in p.replace(" ", ",").split(",") if v.strip()]
+        if len(xy) == 2:
+            out.append((float(xy[0]), float(xy[1])))
+    return out
+
+
+def _compass(dx: float, dy: float) -> float:
+    return math.degrees(math.atan2(dx, -dy)) % 360
+
+
 def _angles(text) -> list[float]:
     return [float(a) for a in str(text or "").replace(",", ";").split(";") if a.strip()]
 
@@ -370,6 +397,16 @@ def plan_fields(plane: np.ndarray, um_per_px: float, sample: str, image: str,
     if centre is not None:                       # keep a hand-placed centre exactly as given
         lay.centre_x, lay.centre_y = float(override["centre_x"]), float(override["centre_y"])
     lay.petal_radius_px = [r * f for r in lay.petal_radius_px]
+    tips = _points(override.get("petal_tips")) if override else []
+    if tips:                    # hand-placed petal tips: fields run from the centre to each tip
+        pet = [(_compass(x - lay.centre_x, y - lay.centre_y), math.hypot(x - lay.centre_x, y - lay.centre_y))
+               for x, y in tips]
+        first = min(range(len(pet)), key=lambda i: _circ_dist(pet[i][0], 0))
+        a0 = pet[first][0]
+        pet.sort(key=lambda a: (a[0] - a0) % 360)
+        lay.petal_angles = [a for a, _ in pet]
+        lay.petal_radius_px = [r for _, r in pet]
+        lay.cut_angles, lay.method = [], "manual"
     fields = place_fields(tissue, f, lay, w, h, field_um / um_per_px, per_petal, min_tissue)
     rows = []
     for r in fields:
@@ -385,6 +422,7 @@ def plan_fields(plane: np.ndarray, um_per_px: float, sample: str, image: str,
     layout_row = dict(sample=sample, image=image, centre_x=round(lay.centre_x, 1),
                       centre_y=round(lay.centre_y, 1),
                       petal_angles=";".join(f"{a:.1f}" for a in lay.petal_angles),
+                      petal_tips=(override or {}).get("petal_tips", "") if tips else "",
                       cut_angles=";".join(f"{a:.1f}" for a in lay.cut_angles),
                       petal_radius_um=";".join(f"{r * um_per_px:.0f}" for r in lay.petal_radius_px),
                       method=lay.method, shrink=f, note=lay.note)

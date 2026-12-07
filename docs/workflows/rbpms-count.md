@@ -32,7 +32,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 
 ## Steps
 0. **Sampling fields** (`scripts/clover.py`, run inside step 1 when `sampling = fields`). On a shrunk copy of each
-   image: tissue = all channels combined (each scaled to its 99.5th percentile, brightest wins), Otsu threshold after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
+   image: tissue = all channels combined (each scaled to its 99.5th percentile, brightest wins); in a stitched scan everything but the black padding, otherwise Otsu threshold after 40 µm smoothing, largest piece, holes filled; centre = centre of mass of the
    tissue (taken as the ONH); cuts = the 4 directions from the centre with the least tissue between 30% and 85% of
    the typical radius, at least 40° apart; petal axis = half way between two cuts (if the cuts are shallower than
    0.2, petals 90° apart where the tissue reaches furthest, layout `sectors`). Petals are lettered a–d clockwise
@@ -40,7 +40,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
    fields 1–3 sit in the middle of each third, at least one field width from the centre, and slide within their
    third to reach 90% tissue without overlapping another field. Written to `counts/clover_layout.csv`,
    `counts/fields.csv` and `fields/<retina>/<image>.jpg`. A hand-made layout CSV (`--layout`) overrides the
-   centre and/or petal angles; only changed retinas are re-placed and recounted.
+   centre, petal angles or petal tips (fields then run from the centre to each tip); only changed retinas are re-placed and recounted.
 1. **Automatic count** (`microsam_count.ipynb` sections 1–7, or `python scripts/microsam_batch.py run`; on HPC3
    `analysis/hpc3/microsam-count/job.sbatch`). Each image is tiled with `tiling.py` (2048 px cores that cover the
    image once, plus a margin derived from `MAX_DIAMETER_UM`), contrast-stretched with per-image percentiles and

@@ -758,6 +758,8 @@ def _layout_changed(prev: dict, override: dict | None) -> bool:
     def same(a, b, tol=0.5):
         a, b = tiling._as_float(a), tiling._as_float(b)
         return a is None or (b is not None and abs(a - b) <= tol)
+    if (override.get("petal_tips") or "").strip() != (prev.get("petal_tips") or "").strip():
+        return True
     want = clover._angles(override.get("petal_angles"))
     have = clover._angles(prev.get("petal_angles"))
     angles_same = not want or (len(want) == len(have) and
