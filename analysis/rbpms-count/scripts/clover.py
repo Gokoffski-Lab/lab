@@ -93,6 +93,29 @@ def shrink(plane: np.ndarray, f: int) -> np.ndarray:
     return p.reshape(p.shape[0] // f, f, p.shape[1] // f, f).mean(axis=(1, 3))
 
 
+def shrink_factor(shape, max_px: int = 1024) -> int:
+    return max(1, math.ceil(max(shape) / max_px))
+
+
+def combine_channels(planes, max_px: int = 1024) -> tuple[np.ndarray, int]:
+    """All channels of an image, shrunk and combined, for finding the tissue: each channel is
+    scaled to its own 99.5th percentile, then the brightest channel wins at every pixel. The RBPMS
+    channel alone follows where RGCs are dense and can miss dim parts of a retina; another
+    channel (e.g. CTB or background autofluorescence) usually outlines the whole tissue.
+    `planes` is an iterable of 2D arrays of one size (read one at a time to save memory)."""
+    out, f = None, None
+    for p in planes:
+        f = f or shrink_factor(p.shape, max_px)
+        sm = shrink(p, f)
+        lo = float(sm.min())
+        hi = float(np.percentile(sm[sm > lo], 99.5)) if (sm > lo).any() else lo + 1
+        sm = (sm - lo) / max(hi - lo, 1e-6)
+        out = sm if out is None else np.maximum(out, sm)
+    if out is None:
+        raise ValueError("no channels")
+    return out.astype(np.float32), f
+
+
 def otsu(values: np.ndarray, bins: int = 256) -> float:
     hist, edges = np.histogram(values, bins=bins)
     mids = (edges[:-1] + edges[1:]) / 2
@@ -106,17 +129,22 @@ def otsu(values: np.ndarray, bins: int = 256) -> float:
 
 # ---------------------------------------------------------------- 1. tissue
 def tissue_mask(plane: np.ndarray, um_per_px: float, max_px: int = 1024,
-                smooth_um: float = 40.0, close_um: float = 100.0):
+                smooth_um: float = 40.0, close_um: float = 100.0, shrunk=None):
     """(mask, tissue, f, small), all shrunk by `f`: `mask` is the retina's outline with holes
     filled (for finding the centre and petals), `tissue` leaves tears and holes out (for how much
-    of a field is tissue), `small` is the shrunk image."""
+    of a field is tissue), `small` is the shrunk image. `shrunk` = (small, f) uses an image already
+    shrunk, e.g. all channels combined by `combine_channels`."""
     from scipy import ndimage as ndi
-    h, w = plane.shape
-    f = max(1, math.ceil(max(h, w) / max_px))
-    small = shrink(plane, f)
+    if shrunk is not None:
+        small, f = shrunk
+        black = float(small.min())
+    else:
+        h, w = plane.shape
+        f = shrink_factor(plane.shape, max_px)
+        small = shrink(plane, f)
+        black = float(plane.min())
     um = um_per_px * f
     sm = ndi.gaussian_filter(small, max(1.0, smooth_um / um))
-    black = float(plane.min())
     vals = sm[small > black]
     if vals.size < 16:
         z = np.zeros(small.shape, bool)
@@ -319,13 +347,14 @@ def _angles(text) -> list[float]:
 
 def plan_fields(plane: np.ndarray, um_per_px: float, sample: str, image: str,
                 field_um: float = FIELD_UM, per_petal: int = 3, min_tissue: float = 0.9,
-                override: dict | None = None) -> tuple[dict, list[dict], dict]:
+                override: dict | None = None, shrunk=None) -> tuple[dict, list[dict], dict]:
     """Find the clover and place the fields on one image.
 
     Returns (layout_row, field_rows, picture) where the rows are ready for `clover_layout.csv`
-    and `fields.csv`, and `picture` holds what `save_overview` draws."""
+    and `fields.csv`, and `picture` holds what `save_overview` draws. `shrunk` = (small, f) from
+    `combine_channels` finds the tissue on all channels instead of `plane` alone."""
     h, w = plane.shape
-    mask, tissue, f, small = tissue_mask(plane, um_per_px)
+    mask, tissue, f, small = tissue_mask(plane, um_per_px, shrunk=shrunk)
     centre = None
     if override and str(override.get("centre_x", "")).strip() and str(override.get("centre_y", "")).strip():
         centre = (float(override["centre_x"]) / f, float(override["centre_y"]) / f)

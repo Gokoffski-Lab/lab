@@ -702,7 +702,8 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
         if todo is None:                                # fields mode: find the clover first
             try:
                 todo = place_image_fields(output, plane, um or s.default_um_per_px, src, s,
-                                          overrides.get((src.sample, src.image)))
+                                          overrides.get((src.sample, src.image)),
+                                          channels=tiling._as_int(info.get("channels"), 1) or 1)
             except Exception as e:
                 _append_tile(tiles_csv, dict(sample=src.sample, image=src.image, tile=src.image,
                                              counted_at=_now(), problem=f"fields: {e}"))
@@ -766,11 +767,17 @@ def _layout_changed(prev: dict, override: dict | None) -> bool:
 
 
 def place_image_fields(output: Path, plane: np.ndarray, um_per_px: float, src: Source, s: Settings,
-                       override: dict | None = None) -> list[tiling.Tile]:
+                       override: dict | None = None, channels: int = 1) -> list[tiling.Tile]:
     """Find the clover in one image, place its fields, record them in `counts/clover_layout.csv`
-    and `counts/fields.csv`, draw `fields/<sample>/<image>.jpg`, and return the field tiles."""
+    and `counts/fields.csv`, draw `fields/<sample>/<image>.jpg`, and return the field tiles.
+    The tissue is found on all `channels` combined (the RBPMS channel alone misses dim parts)."""
+    def planes():
+        for c in range(1, channels + 1):
+            yield plane if c == s.channel else read_plane(src, c)[0]
+    shrunk = clover.combine_channels(planes()) if channels > 1 else None
     layout, fields, picture = clover.plan_fields(plane, um_per_px, src.sample, src.image, s.field_um,
-                                                 s.fields_per_petal, s.field_min_tissue, override)
+                                                 s.fields_per_petal, s.field_min_tissue, override,
+                                                 shrunk=shrunk)
     lpath, fpath = output / "counts" / "clover_layout.csv", output / "counts" / "fields.csv"
     key = (src.sample, src.image)
     old_l = [r for r in tiling.read_csv_rows(lpath) if (r["sample"], r["image"]) != key]

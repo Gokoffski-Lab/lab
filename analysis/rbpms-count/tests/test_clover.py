@@ -114,6 +114,16 @@ class TestLayout(unittest.TestCase):
         self.assertEqual(lay["petal_angles"], "345.0;75.0;165.0;255.0")
         self.assertTrue(all(f["method"] == "manual" for f in fields))
 
+    def test_tissue_from_all_channels(self):
+        img, m, _ = clover_image()
+        rbpms = img.copy()
+        rbpms[1000:][m[1000:]] = 3                  # the lower part has almost no RBPMS signal
+        alone, _, _ = self.plan(rbpms)
+        both, _, _ = self.plan(rbpms, shrunk=clover.combine_channels([rbpms, img]))
+        self.assertEqual(both["method"], "auto")
+        self.assertAlmostEqual(float(both["centre_y"]), 760, delta=25)
+        self.assertGreater(abs(float(alone["centre_y"]) - 760), 60)   # RBPMS alone misses it
+
     def test_field_slides_off_a_tear(self):
         img, _, _ = clover_image()
         _, before, _ = self.plan(img)
@@ -249,6 +259,25 @@ class TestFieldsRun(unittest.TestCase):
         self.assertEqual(img["cells"], self.row["cells"])
         f = next(r for r in clover_counts(self.out) if r["tile"] == q["tile"])
         self.assertEqual(int(f["reviewed_cells"]), len(auto))
+
+
+@unittest.skipIf(tifffile is None or scipy is None, "tifffile / scipy not installed")
+class TestTwoChannelRun(unittest.TestCase):
+    def test_batch_finds_the_tissue_on_every_channel(self):
+        img, m, _ = clover_image(cell_step=40)
+        rbpms = img.copy()
+        rbpms[1000:][m[1000:]] = 3
+        with tempfile.TemporaryDirectory() as d:
+            data, out = Path(d) / "data", Path(d) / "run"
+            (data / "9002L").mkdir(parents=True)
+            tifffile.imwrite(data / "9002L" / "two.tif", np.stack([rbpms, img]), imagej=True,
+                             resolution=(1 / UM_PER_PX, 1 / UM_PER_PX),
+                             metadata={"unit": "micron", "axes": "CYX"})
+            mb.run(data, out, mb.Settings(sampling="fields", max_diameter_um=60.0),
+                   segment=fake_segment, progress=False)
+            (lay,) = mb.tiling.read_csv_rows(out / "counts" / "clover_layout.csv")
+            self.assertEqual(lay["method"], "auto")
+            self.assertAlmostEqual(float(lay["centre_y"]), 760, delta=25)
 
 
 class TestSettings(unittest.TestCase):

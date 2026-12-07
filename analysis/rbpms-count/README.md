@@ -63,7 +63,8 @@ Then run the batch. It saves every tile as it goes, so you can stop and start ag
 
 The batch (with `SAMPLING = "fields"`, the default) finds each clover on a shrunk copy of the image:
 
-1. **Tissue**: everything brighter than Otsu's threshold after smoothing; the largest piece is the retina.
+1. **Tissue**: all channels combined (each scaled to its own brightness; the RBPMS channel alone misses dim parts
+   of a retina), smoothed, split at Otsu's threshold; the largest piece is the retina.
 2. **Centre**: the centre of mass of the tissue, taken as the optic nerve head.
 3. **Petals**: the 4 cuts are the 4 directions from the centre with the least tissue; each petal's axis is half way
    between two cuts. Petals are lettered **a-d clockwise from the one nearest 12 o'clock** in the image. If the
@@ -76,6 +77,10 @@ Check `fields/<retina>/<image>.jpg` (notebook section 5b) for every retina. To f
 `counts/clover_layout.csv` into a CSV of your own (columns `sample, image, centre_x, centre_y, petal_angles`),
 correct the centre (pixels) and/or the petal angles (degrees, 0 = up, 90 = right, separated by `;`), and run again
 with `LAYOUT_FILE` (notebook) or `--layout` (terminal). Only that retina's fields are moved and recounted.
+
+A piece of a clover (one wedge, no cuts) or a retina whose optic nerve head is not at its centre of mass needs a
+hand layout: the automatic layout then says `sectors` (no cuts found), which is a guess. Mark the ONH and the petal
+directions in the layout CSV.
 
 Results: `counts/fields.csv` (where each field is), `counts/field_counts.csv` (cells and cells/mm² per field, and
 after review the reviewed count), `counts/image_counts.csv` (per retina: cells in the 12 fields and their density).
