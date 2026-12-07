@@ -9,7 +9,8 @@ whole flat-mount images in batch:
    TIFFs that the Fiji pipeline writes to `output/normalized/`.
 2. **Tile.** Each image is cut into tiles with `tiling.py`, the same geometry the Fiji pipeline
    uses: the tile *cores* cover the image exactly once, and each core is padded by a margin so that
-   micro-SAM sees a whole cell even when it sits on a core border.
+   micro-SAM sees a whole cell even when it sits on a core border. With `sampling="fields"` the
+   tiles are instead the 12 sampling fields of each retina clover (3 per petal, see `clover.py`).
 3. **Segment and count.** micro-SAM segments the padded window. A cell is counted by the one tile
    whose core holds its centroid, and only if its diameter is inside the size range. Every tile's
    result is appended to `counts/tiles.csv` as soon as it is done, so a run can stop and resume.
@@ -21,6 +22,7 @@ PyTorch). micro-SAM is imported only when the model is loaded.
 From a terminal (for example on HPC3 with a GPU):
     python scripts/microsam_batch.py survey --data data
     python scripts/microsam_batch.py run --data data --output output/microsam --model hvit_b_cells
+    python scripts/microsam_batch.py run --data data --output output/microsam-fields --sampling fields
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tiling  # noqa: E402  (sibling module in this subproject, not a package)
+import clover  # noqa: E402
 
 TIFF_EXTS = {".tif", ".tiff", ".btf"}
 OTHER_EXTS = {".czi", ".lif", ".nd2", ".oib", ".oif", ".oir", ".lsm", ".ims", ".vsi", ".ics",
@@ -78,7 +81,12 @@ LABELS_FORMAT = 2
 # values of these in one output folder (see `check_settings`).
 RESULT_SETTINGS = ("model", "engine", "channel", "tile_px", "margin_px", "downsample",
                    "min_diameter_um", "max_diameter_um", "min_contrast", "default_um_per_px",
-                   "norm_percentiles", "msam_tile", "msam_halo", "checkpoint")
+                   "norm_percentiles", "msam_tile", "msam_halo", "checkpoint",
+                   "sampling", "field_um", "fields_per_petal", "field_min_tissue")
+SAMPLINGS = ("grid", "fields")
+FIELD_COUNT_COLUMNS = ["sample", "image", "field", "tile", "petal", "position", "region",
+                       "distance_um", "cells", "to_review", "area_mm2", "cells_per_mm2",
+                       "tissue_fraction", "reviewed_cells", "reviewed_cells_per_mm2"]
 
 
 # ---------------------------------------------------------------- settings
@@ -105,6 +113,14 @@ class Settings:
     msam_halo: int | None = None
     save_labels: bool = True             # write a label .tif per tile: every object, for review in napari
     save_overlays: bool = True           # write a .jpg per tile with the cells outlined
+    # "grid": count the whole retina, tile by tile. "fields": count only sampling fields, 3 per
+    # petal of the clover from centre to edge (see clover.py), for a quick first count and review
+    sampling: str = "grid"
+    field_um: float = clover.FIELD_UM    # side of a square field; 382 um = 0.146 mm², one 20x field
+    fields_per_petal: int = 3
+    field_min_tissue: float = 0.9        # slide a field along its petal until this much is tissue
+    layout: str | None = None            # CSV of hand-placed clovers; None = <data>/clover_marks.csv
+                                         # when mark_clover.py wrote one
 
     def margin_for(self, um_per_px: float | None) -> int:
         if self.margin_px is not None:
@@ -275,6 +291,8 @@ def survey(data, settings: Settings | None = None, animals=None) -> list[dict]:
             row = {**base, **d, "image": name, "problem": ""}
             if s.channel > (d["channels"] or 1):
                 row["problem"] = f"no channel {s.channel} (image has {d['channels']})"
+            elif s.sampling == "fields":
+                row["tiles"] = len(clover.PETALS) * s.fields_per_petal
             elif d["width_px"] and d["height_px"]:
                 row["tiles"] = len(tiling.tile_grid(d["width_px"], d["height_px"], s.tile_px,
                                                     s.margin_for(d["um_per_px"])))
@@ -538,7 +556,9 @@ def check_settings(output: Path, s: Settings, overwrite: bool = False) -> None:
     new = s.result_key()
     if p.exists() and not overwrite and tiling.read_csv_rows(output / "counts" / "tiles.csv"):
         old = json.loads(p.read_text(encoding="utf-8")).get("settings", {})
-        diff = {k: (old.get(k), new[k]) for k in new if old.get(k) != new[k]}
+        defaults = Settings().result_key()       # keys added later read as their default
+        diff = {k: (old.get(k, defaults.get(k)), new[k]) for k in new
+                if old.get(k, defaults.get(k)) != new[k]}
         if diff:
             changes = ", ".join(f"{k}: {a!r} -> {b!r}" for k, (a, b) in diff.items())
             raise ValueError(
@@ -616,11 +636,15 @@ def fold_images(output, survey_rows: Sequence[dict] | None = None, s: Settings |
 def run(data, output, settings: Settings | None = None, animals=None, overwrite: bool = False,
         segment: Callable[[np.ndarray], np.ndarray] | None = None, limit_tiles: int | None = None,
         progress: bool = True) -> list[dict]:
-    """Count every tile of every image under `data`. Tiles already in `counts/tiles.csv` are
-    skipped, so this can be stopped and run again. `segment` replaces micro-SAM (for tests).
+    """Count every tile of every image under `data` (or, with `settings.sampling = "fields"`,
+    only the 12 sampling fields of each clover). Tiles already in `counts/tiles.csv` are skipped,
+    so this can be stopped and run again. `segment` replaces micro-SAM (for tests).
 
     Returns the per-image rows of `counts/image_counts.csv`."""
     s = settings or Settings()
+    if s.sampling not in SAMPLINGS:
+        raise ValueError(f"sampling must be one of {SAMPLINGS}, not {s.sampling!r}")
+    fields_mode = s.sampling == "fields"
     output = Path(output).expanduser().resolve()
     check_settings(output, s, overwrite)
     tiles_csv = output / "counts" / "tiles.csv"
@@ -629,37 +653,62 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
     rows = survey(data, s, animals)
     tiling.write_csv_rows(output / "counts" / "images.csv", SURVEY_COLUMNS, rows)
     done = set() if overwrite else done_tiles(output)
+    placed = {} if overwrite else placed_fields(output)
+    overrides = clover.read_overrides(marks_file(data, s)) if fields_mode else {}
 
+    # (source, survey row, tiles to count). In fields mode the tiles of an image without placed
+    # fields are None: they are placed once the image is read.
     work = []
     for src in sources_from_survey(rows):
         info = next(r for r in rows if r["sample"] == src.sample and r["image"] == src.image)
-        img = tiling.SourceImage(sample=src.sample, image=src.image, width_px=info["width_px"],
-                                 height_px=info["height_px"])
-        todo = [t for t in tiling.plan_tiles(img, s.tile_px, s.margin_for(info["um_per_px"]))
-                if (t.sample, t.tile) not in done]
+        margin = s.margin_for(info["um_per_px"])
+        if fields_mode:
+            key = (src.sample, src.image)
+            prev = placed.get(key)
+            if prev is None or _layout_changed(prev["layout"], overrides.get(key)):
+                work.append((src, info, None))
+                continue
+            tiles = clover.field_tiles(src.sample, src.image, prev["fields"], info["width_px"],
+                                       info["height_px"], margin)
+        else:
+            img = tiling.SourceImage(sample=src.sample, image=src.image, width_px=info["width_px"],
+                                     height_px=info["height_px"])
+            tiles = tiling.plan_tiles(img, s.tile_px, margin)
+        todo = [t for t in tiles if (t.sample, t.tile) not in done]
         if todo:
-            work.append((src, todo))
-    total = sum(len(t) for _, t in work)
+            work.append((src, info, todo))
+    total = sum(len(t) if t is not None else len(clover.PETALS) * s.fields_per_petal
+                for _, _, t in work)
     if limit_tiles is not None:
         total = min(total, limit_tiles)
     if progress:
-        print(f"{sum(1 for r in rows if not r['problem'])} images, {total} tiles to count"
+        what = "fields" if fields_mode else "tiles"
+        print(f"{sum(1 for r in rows if not r['problem'])} images, {total} {what} to count"
               f" ({len(done)} already done) -> {output}")
     if total and segment is None:
         segment = load_segmenter(s)
 
     bar = _progress(total, progress)
     n = 0
-    for src, todo in work:
+    for src, info, todo in work:
         if limit_tiles is not None and n >= limit_tiles:
             break
         try:
             plane, um = read_plane(src, s.channel)
         except Exception as e:
-            for t in todo:
-                _append_tile(tiles_csv, dict(sample=t.sample, image=t.image, tile=t.tile,
+            for name in ([t.tile for t in todo] if todo else [src.image]):
+                _append_tile(tiles_csv, dict(sample=src.sample, image=src.image, tile=name,
                                              counted_at=_now(), problem=f"read: {e}"))
             continue
+        if todo is None:                                # fields mode: find the clover first
+            try:
+                todo = place_image_fields(output, plane, um or s.default_um_per_px, src, s,
+                                          overrides.get((src.sample, src.image)),
+                                          channels=tiling._as_int(info.get("channels"), 1) or 1)
+            except Exception as e:
+                _append_tile(tiles_csv, dict(sample=src.sample, image=src.image, tile=src.image,
+                                             counted_at=_now(), problem=f"fields: {e}"))
+                continue
         bounds = normalize_bounds(plane, s.norm_percentiles)
         for t in todo:
             if limit_tiles is not None and n >= limit_tiles:
@@ -682,7 +731,107 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
             n += 1
             bar(1)
     bar(0, close=True)
-    return fold_images(output, rows, s)
+    out = fold_images(output, rows, s)
+    if fields_mode:
+        fold_fields(output)
+    return out
+
+
+# ---------------------------------------------------------------- sampling fields
+MARKS_FILE = "clover_marks.csv"           # written by mark_clover.py, next to the images
+
+
+def marks_file(data, s: Settings) -> Path | None:
+    """The hand-made clover layouts to use: `s.layout`, else `<data>/clover_marks.csv` if any."""
+    if s.layout:
+        return Path(s.layout)
+    p = Path(data).expanduser() / MARKS_FILE
+    return p if p.exists() else None
+
+
+def placed_fields(output) -> dict[tuple[str, str], dict]:
+    """Fields already placed in a run: {(sample, image): {"layout": row, "fields": [rows]}}."""
+    output = Path(output)
+    layouts = {(r["sample"], r["image"]): r for r in
+               tiling.last_by(tiling.read_csv_rows(output / "counts" / "clover_layout.csv"),
+                              ("sample", "image"))}
+    out: dict[tuple[str, str], dict] = {}
+    for r in tiling.read_csv_rows(output / "counts" / "fields.csv"):
+        key = (r["sample"], r["image"])
+        if key in layouts:
+            out.setdefault(key, {"layout": layouts[key], "fields": []})["fields"].append(r)
+    return out
+
+
+def _layout_changed(prev: dict, override: dict | None) -> bool:
+    """Has a hand-made layout been added or changed since the fields of this image were placed?"""
+    if not override:
+        return False
+    def same(a, b, tol=0.5):
+        a, b = tiling._as_float(a), tiling._as_float(b)
+        return a is None or (b is not None and abs(a - b) <= tol)
+    if (override.get("petal_tips") or "").strip() != (prev.get("petal_tips") or "").strip():
+        return True
+    if not same(override.get("onh_radius_um"), prev.get("onh_radius_um") or 0):
+        return True
+    want = clover._angles(override.get("petal_angles"))
+    have = clover._angles(prev.get("petal_angles"))
+    angles_same = not want or (len(want) == len(have) and
+                               all(any(clover._circ_dist(a, b) <= 0.5 for b in have) for a in want))
+    return not (same(override.get("centre_x"), prev.get("centre_x"))
+                and same(override.get("centre_y"), prev.get("centre_y")) and angles_same)
+
+
+def place_image_fields(output: Path, plane: np.ndarray, um_per_px: float, src: Source, s: Settings,
+                       override: dict | None = None, channels: int = 1) -> list[tiling.Tile]:
+    """Find the clover in one image, place its fields, record them in `counts/clover_layout.csv`
+    and `counts/fields.csv`, draw `fields/<sample>/<image>.jpg`, and return the field tiles.
+    The tissue is found on all `channels` combined (the RBPMS channel alone misses dim parts)."""
+    def planes():
+        for c in range(1, channels + 1):
+            yield plane if c == s.channel else read_plane(src, c)[0]
+    shrunk = clover.combine_channels(planes()) if channels > 1 else None
+    layout, fields, picture = clover.plan_fields(plane, um_per_px, src.sample, src.image, s.field_um,
+                                                 s.fields_per_petal, s.field_min_tissue, override,
+                                                 shrunk=shrunk)
+    lpath, fpath = output / "counts" / "clover_layout.csv", output / "counts" / "fields.csv"
+    key = (src.sample, src.image)
+    old_l = [r for r in tiling.read_csv_rows(lpath) if (r["sample"], r["image"]) != key]
+    old_f = [r for r in tiling.read_csv_rows(fpath) if (r["sample"], r["image"]) != key]
+    tiling.write_csv_rows(lpath, clover.LAYOUT_COLUMNS, old_l + [layout])
+    tiling.write_csv_rows(fpath, clover.FIELD_COLUMNS, old_f + fields)
+    clover.save_overview(output / "fields" / src.sample / f"{src.image}.jpg", picture, fields,
+                         f"{src.sample}  {src.image}")
+    h, w = plane.shape
+    return clover.field_tiles(src.sample, src.image, fields, w, h, s.margin_for(um_per_px))
+
+
+def fold_fields(output, reviewed: dict | None = None) -> list[dict]:
+    """One row per sampling field -> `counts/field_counts.csv`: its petal and position, the
+    automatic count and density, and (from `review.py count`) the reviewed count when there is one.
+    `reviewed` maps (sample, tile) to a reviewed cell count."""
+    output = Path(output)
+    tiles = {(r["sample"], r["tile"]): r for r in tiling.last_by(
+        tiling.read_csv_rows(output / "counts" / "tiles.csv"), ("sample", "tile")) if not r.get("problem")}
+    reviewed = reviewed or {}
+    out = []
+    for f in tiling.read_csv_rows(output / "counts" / "fields.csv"):
+        t = tiles.get((f["sample"], f["tile"]))
+        if t is None:
+            continue
+        um = _plausible(t.get("um_per_px"))
+        area = tiling.area_mm2(tiling._as_int(t["core_px"]), um)
+        cells = tiling._as_int(t["cells"])
+        rc = reviewed.get((f["sample"], f["tile"]))
+        out.append(dict({c: f.get(c, "") for c in FIELD_COUNT_COLUMNS}, cells=cells,
+                        to_review=tiling._as_int(t.get("to_review")),
+                        area_mm2="" if area is None else round(area, 6),
+                        cells_per_mm2="" if not area else round(cells / area, 1),
+                        reviewed_cells="" if rc is None else rc,
+                        reviewed_cells_per_mm2="" if rc is None or not area else round(rc / area, 1)))
+    out.sort(key=lambda r: (r["sample"], r["image"], r["petal"], tiling._as_int(r["position"])))
+    tiling.write_csv_rows(output / "counts" / "field_counts.csv", FIELD_COUNT_COLUMNS, out)
+    return out
 
 
 def _progress(total: int, show: bool):
@@ -762,13 +911,20 @@ def main(argv=None):
             q.add_argument(f"--{f.replace('_', '-')}", dest=f, type=int, default=getattr(Settings, f))
         for f in ("min_diameter_um", "max_diameter_um", "min_contrast", "default_um_per_px"):
             q.add_argument(f"--{f.replace('_', '-')}", dest=f, type=float, default=getattr(Settings, f))
+        q.add_argument("--sampling", choices=SAMPLINGS, default=Settings.sampling,
+                       help="grid = whole retina; fields = 3 fields per petal (clover.py)")
+        q.add_argument("--field-um", dest="field_um", type=float, default=Settings.field_um)
+        q.add_argument("--fields-per-petal", dest="fields_per_petal", type=int,
+                       default=Settings.fields_per_petal)
+        q.add_argument("--layout", default=None, help="CSV of hand-placed clover centres / petal angles")
         q.add_argument("--overwrite", action="store_true")
         q.add_argument("--limit-tiles", type=int, default=None)
     a = p.parse_args(argv)
     s = Settings(**{k: getattr(a, k) for k in ("model", "engine", "checkpoint", "device", "channel",
                                                "tile_px", "margin_px", "downsample", "min_diameter_um",
                                                "min_contrast",
-                                               "max_diameter_um", "default_um_per_px")})
+                                               "max_diameter_um", "default_um_per_px", "sampling",
+                                               "field_um", "fields_per_petal", "layout")})
     if a.cmd == "survey":
         rows = survey(a.data, s, a.animals)
         for r in rows:
