@@ -78,20 +78,29 @@ class MockTriggerClock:
             return [(t, ns) for t, ns in self._history if t > after]
 
     def _run(self) -> None:
-        next_t = time.monotonic()
+        # A hardware pulse generator is exact: pulse k happens at
+        # start + k * period no matter how late this thread gets scheduled.
+        # Pulses are stamped with that ideal time and, after a scheduling
+        # stall, emitted back to back to catch up, like a camera delivering
+        # late frames it did capture on time. (Stamping the thread's actual
+        # wake time instead makes a slow CI runner look like missed triggers.)
+        period_ns = round(self._period_s * 1e9)
+        start_ns = time.perf_counter_ns()
+        with self._cond:
+            first = self._tick + 1  # a restarted clock continues the count
+        tick = first - 1
         while True:
+            tick += 1
+            pulse_ns = start_ns + (tick - first) * period_ns
+            sleep_s = (pulse_ns - time.perf_counter_ns()) / 1e9
+            if sleep_s > 0:
+                time.sleep(sleep_s)
             with self._cond:
                 if not self._running:
                     return
-                self._tick += 1
-                self._history.append((self._tick, time.perf_counter_ns()))
+                self._tick = tick
+                self._history.append((tick, pulse_ns))
                 self._cond.notify_all()
-            next_t += self._period_s
-            sleep_for = next_t - time.monotonic()
-            if sleep_for > 0:
-                time.sleep(sleep_for)
-            else:
-                next_t = time.monotonic()
 
 
 class MockCamera(CameraBackend):

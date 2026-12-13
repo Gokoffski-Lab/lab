@@ -167,3 +167,17 @@ def test_stop_is_idempotent(tmp_path):
 )
 def test_check_trigger_role(role, info, ok):
     assert (check_trigger_role(role, info) is None) is ok
+
+
+def test_rig_restart_streams_again(tmp_path):
+    rig, clock = make_mock_rig(make_config(tmp_path))
+    try:
+        rig.start()
+        assert wait_until(lambda: all(c.controller.frames_received > 5 for c in rig.cameras))
+        rig.stop()
+        before = {c.view_name: c.controller.frames_received for c in rig.cameras}
+        rig.start()
+        assert wait_until(lambda: all(c.controller.frames_received > before[c.view_name] + 5 for c in rig.cameras))
+        assert wait_until(lambda: rig.sync_status().state is SyncState.OK)
+    finally:
+        teardown(rig, clock)
