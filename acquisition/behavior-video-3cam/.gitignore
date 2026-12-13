@@ -1,0 +1,9 @@
+# Root .gitignore covers Python caches, venvs and data file types (*.mp4, *.h264, ...).
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+
+# App runtime artifacts (never commit real session data)
+/sessions/
+/logs/
