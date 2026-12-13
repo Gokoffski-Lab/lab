@@ -31,6 +31,7 @@ class TrialToggleAction(Enum):
     STARTED = "started"
     STOPPED = "stopped"
     SWALLOWED_MIN_DURATION = "swallowed_min_duration"
+    REFUSED_MAX_TRIALS = "refused_max_trials"  # set by the session controller, not here
 
 
 @dataclass(frozen=True)

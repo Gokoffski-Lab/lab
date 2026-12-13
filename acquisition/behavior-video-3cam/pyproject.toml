@@ -3,13 +3,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pdct-acquisition"
+name = "behavior-video-3cam"
 version = "0.1.0"
-description = "Multi-camera behavioral video acquisition GUI for PDCT."
+description = "Synchronized 3-camera (Basler) behavioral video acquisition GUI."
 requires-python = ">=3.10"
 
 [tool.setuptools]
-packages = ["app", "gui", "capture", "paradigms", "storage", "pose"]
+packages = ["app", "gui", "capture", "rig", "paradigms", "storage", "pose"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

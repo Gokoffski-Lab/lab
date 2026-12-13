@@ -1,28 +1,50 @@
-# Acquisition app configuration. Every threshold, path, keybinding, and
-# encoder setting the app uses reaches code through this file -- see
-# CLAUDE.md "Conventions". Nothing here is a literal in code.
+# 3-camera acquisition configuration (Amblyopia - Ferrets rig).
+# Every threshold, path, keybinding, and encoder setting the app uses reaches
+# code through this file -- see CLAUDE.md "Conventions". Nothing here is a
+# literal in code.
 
 [app]
 version = "0.1.0"
-rig_id = "rig-1"
+rig_id = "ferret-rig-1"
 
+# One [[cameras]] table per view (invariant 1). Three Basler cameras today.
+#   name     view label, letters/digits only (goes into file names)
+#   backend  "basler" (pypylon) or "spinnaker" (PySpin)
+#   role     how the camera is triggered -- see CLAUDE.md "Multi-camera sync":
+#              "master"   free-runs and outputs a pulse per exposure on an I/O line
+#              "slave"    TriggerMode=On, FrameStart on the master's pulse
+#              "external" TriggerMode=On, all cameras driven by an external TTL
+#            Either exactly one master + slaves, or all external.
+#            The trigger settings themselves live in UserSet1 (pylon Viewer);
+#            the app only verifies them (invariant 7).
+#   codec    optional per-camera override of [encoder] codec
 [[cameras]]
-# N-camera by construction (invariant 1). One entry today; add more [[cameras]]
-# tables to add views. `name` is a human label (e.g. "lateral"), not the
-# camera serial.
-# `backend` picks the vendor SDK per camera, so one rig can mix vendors:
-#   "basler"    -> BaslerCamera via pypylon (UserSet saved in pylon Viewer)
-#   "spinnaker" -> SpinnakerCamera via PySpin (UserSet saved in SpinView)
-serial = "REPLACE_WITH_CAMERA_SERIAL"
-name = "lateral"
+serial = "REPLACE_WITH_TOP_SERIAL"
+name = "top"
 user_set = "UserSet1"
 backend = "basler"
+role = "master"
+
+[[cameras]]
+serial = "REPLACE_WITH_LEFT_SERIAL"
+name = "left"
+user_set = "UserSet1"
+backend = "basler"
+role = "slave"
+
+[[cameras]]
+serial = "REPLACE_WITH_RIGHT_SERIAL"
+name = "right"
+user_set = "UserSet1"
+backend = "basler"
+role = "slave"
 
 [capture]
-fps = 30
+# Must match the frame rate set in the master's UserSet1 (or the TTL rate).
+fps = 60
 width = 1280
 height = 720
-queue_maxsize = 120
+queue_maxsize = 240
 preview_fps = 15
 preroll_buffer_s = 2.0
 
@@ -32,43 +54,55 @@ fallback_codec = "libx264"
 crf = 18
 pixel_format = "yuv420p"
 
+[sync]
+# Max spread (ms) of the same frame interval across cameras. Triggered
+# cameras agree to microseconds; free-running ones drift by ms within seconds.
+tolerance_ms = 1.0
+# Live sync status looks back this far.
+window_s = 2.0
+# A camera that delivers nothing for this long = sync LOST.
+lost_after_s = 1.0
+# At trial stop, wait at most this long for every camera to reach the
+# common last trigger.
+stop_wait_s = 0.5
+# Fail preflight when a camera can't report its trigger settings.
+require_trigger_verified = true
+
 [paradigm]
-active = "pdct"
+active = "ferret"
 
 [trial_timing]
 # See CLAUDE.md "Trial state machine". All in seconds.
 min_trial_duration_s = 5
-suspicious_duration_s = 30
+suspicious_duration_s = 10
 max_trial_duration_s = 600
 
 [keymap]
-# key -> reason_code. New paradigms define different codes here without
-# source changes.
-F = "fall"
-Z = "freeze"
-D = "did_not_descend"
+# key -> reason_code. Placeholder ferret codes until the task is settled.
 E = "experimenter_error"
+O = "out_of_view"
+N = "not_engaged"
 V = "other_invalid"
 
 [reason_code_labels]
-fall = "Fell from the pole"
-freeze = "Froze partway down"
-did_not_descend = "Never initiated descent"
 experimenter_error = "Handling/placement error"
+out_of_view = "Animal left the field of view"
+not_engaged = "Animal did not engage with the task"
 other_invalid = "Generic; reason assigned later"
 
 [metadata]
-projects = ["pdct-pilot"]
+projects = ["amblyopia-ferret"]
 experimenter_initials = ["WL"]
-animal_id_regex = "^[A-Za-z0-9_-]+$"
+# labnaming sub-<id>: letters and digits only. Fake IDs in examples (F000).
+animal_id_regex = "^[A-Za-z0-9]+$"
 
 [storage]
 session_root = "./sessions"
 min_free_gb = 20
-# Optional <view> filename token; default off. Enable when more cameras are
-# added -- DLC flattens folder structure on import so filenames must stand
-# alone (see CLAUDE.md "Files and naming").
-filename_include_view_token = false
+# labnaming modality (shared/vocab.json) for trial videos and sidecars.
+modality = "video"
+# Trial number is labnaming's two-digit run-NN, so at most 99.
+max_trials_per_session = 99
 
 [staging]
 # Generic mounted path / rsync / robocopy target -- never institution-specific.

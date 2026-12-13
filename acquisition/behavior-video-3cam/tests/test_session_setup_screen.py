@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from capture.preflight import PreflightResult
+from rig.camera_rig import PreflightResult
 from app.config import MetadataConfig
 from gui.session_setup_screen import SessionSetupResult, SessionSetupScreen
 

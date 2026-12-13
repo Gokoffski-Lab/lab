@@ -35,6 +35,7 @@ nav:
   - Workflows:
       - workflows/index.md
       - Behavior video (PDCT): workflows/behavior-video-pdct.md
+      - Behavior video (3 cameras, ferret): workflows/behavior-video-ferret.md
       - Visual stimuli: workflows/visual-stimuli.md
       - Ephys .pl2 conversion: workflows/ephys-pl2-conversion.md
       - ERG / VEP export: workflows/erg-export.md

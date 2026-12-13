@@ -1,5 +1,5 @@
 """Checkpoint A8: free-space indicator + remaining-time estimate, hard block
-below threshold (preflight), staging with checksum verification, confirm-
+below threshold (preflight: see test_camera_rig.py), staging with checksum verification, confirm-
 gated purge."""
 
 from __future__ import annotations
@@ -8,8 +8,6 @@ import hashlib
 
 import pytest
 
-from capture.mock_camera import MockCamera
-from capture.preflight import run_preflight_checks
 from storage.disk import (
     check_disk_status,
     estimate_remaining_minutes,
@@ -17,6 +15,8 @@ from storage.disk import (
     measure_bitrate_mb_per_min,
 )
 from storage.staging import StagingResult, purge_session, stage_session
+
+VIDEO = "sub-F000_ses-20261213_stim-top_run-01_video.mp4"
 
 
 # -- disk.py --
@@ -41,7 +41,7 @@ def test_estimate_remaining_minutes_none_without_a_bitrate():
 
 
 def test_measure_bitrate_from_real_completed_trial_files(tmp_path):
-    video1 = tmp_path / "t001.mp4"
+    video1 = tmp_path / VIDEO
     video2 = tmp_path / "t002.mp4"
     video1.write_bytes(b"x" * 1_000_000)  # 1 MB
     video2.write_bytes(b"x" * 2_000_000)  # 2 MB
@@ -63,22 +63,14 @@ def test_check_disk_status_below_threshold(tmp_path):
     assert status_ok.below_threshold is False
 
 
-def test_preflight_blocks_session_start_below_disk_threshold(tmp_path):
-    camera = MockCamera(serial="mock-1", width=8, height=8, fps=10)
-    result = run_preflight_checks(camera, "UserSet1", tmp_path, min_free_gb=1e9)
-
-    assert result.passed is False
-    assert any("disk space" in f.lower() for f in result.failures)
-
-
 # -- staging.py --
 
 def _make_session(tmp_path):
-    session_dir = tmp_path / "R042_pdct-pilot_20260811_WL"
+    session_dir = tmp_path / "amblyopia-ferret" / "sub-F000_ses-20261213"
     session_dir.mkdir(parents=True)
     (session_dir / "session_metadata.json").write_text("{}", encoding="utf-8")
     (session_dir / "trials.csv").write_text("#schema_version=1\n", encoding="utf-8")
-    (session_dir / "t001.mp4").write_bytes(b"fake-video-bytes" * 100)
+    (session_dir / VIDEO).write_bytes(b"fake-video-bytes" * 100)
     return session_dir
 
 
@@ -91,11 +83,11 @@ def test_stage_session_copies_and_verifies_checksums(tmp_path):
 
     assert isinstance(result, StagingResult)
     assert result.verified is True
-    assert result.staged_dir == staging_root / session_dir.name
-    assert (result.staged_dir / "t001.mp4").read_bytes() == (session_dir / "t001.mp4").read_bytes()
+    assert result.staged_dir == staging_root / "amblyopia-ferret" / session_dir.name
+    assert (result.staged_dir / VIDEO).read_bytes() == (session_dir / VIDEO).read_bytes()
 
-    expected_hash = hashlib.sha256((session_dir / "t001.mp4").read_bytes()).hexdigest()
-    assert result.checksums["t001.mp4"] == expected_hash
+    expected_hash = hashlib.sha256((session_dir / VIDEO).read_bytes()).hexdigest()
+    assert result.checksums[VIDEO] == expected_hash
 
 
 def test_stage_session_refuses_to_overwrite_existing_staged_copy(tmp_path):

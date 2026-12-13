@@ -18,8 +18,9 @@ import logging
 import time
 from typing import Any
 
-from capture.camera_backend import CameraBackend, CameraError, FrameCallback
+from capture.camera_backend import CameraBackend, CameraError, FrameCallback, SyncInfo
 from capture.frame import Frame
+from capture.frame_id import FrameIdUnwrapper
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,15 @@ _LOGGED_NODES = (
     "GainRaw",
     "AcquisitionFrameRate",
     "AcquisitionFrameRateAbs",
+    "TriggerSelector",
     "TriggerMode",
+    "TriggerSource",
+    "LineSelector",
+    "LineSource",
 )
+
+# GigE cameras without extended IDs report a 16-bit BlockID (BASLER_PLAN.md).
+_GIGE_BLOCK_ID_BITS = 16
 
 
 def _import_pylon() -> tuple[Any, Any]:
@@ -89,6 +97,7 @@ class BaslerCamera(CameraBackend):
         self._converter: Any = None
         self._tick_frequency_hz = _NS_PER_S
         self._failed_grabs = 0
+        self._frame_ids = FrameIdUnwrapper(bits=None)
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -113,6 +122,9 @@ class BaslerCamera(CameraBackend):
 
         freq = _read_node(camera.GetNodeMap(), genicam, "GevTimestampTickFrequency")
         self._tick_frequency_hz = int(freq) if freq else _NS_PER_S
+        # Only GigE cameras expose GevTimestampTickFrequency; their BlockID
+        # wraps at 16 bits. USB3 BlockIDs are 64-bit and pass through.
+        self._frame_ids = FrameIdUnwrapper(bits=_GIGE_BLOCK_ID_BITS if freq else None)
         self._camera = camera
         logger.info(
             "Opened Basler camera %s (timestamp tick %d Hz)",
@@ -187,6 +199,30 @@ class BaslerCamera(CameraBackend):
         logger.info("Loaded %s on Basler %s: %s", user_set_name, self._serial, values)
         return True
 
+    def sync_info(self) -> SyncInfo | None:
+        """Reads (never writes) the trigger and I/O line nodes UserSet1 set.
+
+        The line nodes reflect whichever ``LineSelector`` the UserSet left
+        selected; save UserSet1 with the master's output line selected so
+        this reports it (BASLER_PLAN.md, "3-camera sync").
+        """
+        if self._camera is None:
+            return None
+        _, genicam = _import_pylon()
+        nodemap = self._camera.GetNodeMap()
+
+        def text(name: str) -> str | None:
+            value = _read_node(nodemap, genicam, name)
+            return None if value is None else str(value)
+
+        return SyncInfo(
+            trigger_mode=text("TriggerMode"),
+            trigger_source=text("TriggerSource"),
+            trigger_selector=text("TriggerSelector"),
+            line_selector=text("LineSelector"),
+            line_source=text("LineSource"),
+        )
+
     # -- streaming -----------------------------------------------------------
 
     def start_streaming(self, on_frame: FrameCallback) -> None:
@@ -199,6 +235,7 @@ class BaslerCamera(CameraBackend):
         converter = pylon.ImageFormatConverter()
         converter.OutputPixelFormat = pylon.PixelType_Mono8
         self._converter = converter
+        self._frame_ids.reset()  # BlockID restarts with each StartGrabbing
         backend = self
 
         class _Handler(pylon.ImageEventHandler):
@@ -252,7 +289,7 @@ class BaslerCamera(CameraBackend):
             frame = Frame(
                 image=self._to_mono8(result),
                 hardware_timestamp_ns=ticks_to_ns(self._timestamp_ticks(result), self._tick_frequency_hz),
-                frame_id=int(result.BlockID),
+                frame_id=self._frame_ids.unwrap(result.BlockID),
             )
         except Exception:
             logger.exception("Basler %s: failed to convert grab result", self._serial)

@@ -43,14 +43,20 @@ def _checksum_all(root: Path, algorithm: str) -> dict[str, str]:
 def stage_session(session_dir: Path, staging_root: Path, algorithm: str = "sha256") -> StagingResult:
     """Copies the session directory into staging_root and verifies every
     file's checksum matches post-copy. Never overwrites an existing staged
-    copy of the same session."""
+    copy of the same session.
+
+    Session folders live under their project
+    (``<session_root>/<project>/sub-..._ses-...``), and a bare
+    ``sub-F000_ses-20261213`` is ambiguous across projects, so the copy keeps
+    the project folder: ``<staging_root>/<project>/<session>``."""
     session_dir = Path(session_dir)
-    staged_dir = Path(staging_root) / session_dir.name
+    staged_dir = Path(staging_root) / session_dir.parent.name / session_dir.name
 
     if staged_dir.exists():
         raise FileExistsError(f"staging destination already exists: {staged_dir}")
 
     source_checksums = _checksum_all(session_dir, algorithm)
+    staged_dir.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(session_dir, staged_dir)
     staged_checksums = _checksum_all(staged_dir, algorithm)
 

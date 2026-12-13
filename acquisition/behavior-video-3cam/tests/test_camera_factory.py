@@ -39,7 +39,7 @@ def test_mock_overrides_backend(config):
 def test_mixed_vendor_rig(config):
     base = config.cameras[0]
     cams = create_cameras(
-        (replace(base, name="lateral"), replace(base, name="top", backend="spinnaker")),
+        (replace(base, name="lateral"), replace(base, name="top", serial="SN2", backend="spinnaker")),
         config.capture,
     )
     assert [type(c) for c in cams] == [BaslerCamera, SpinnakerCamera]
@@ -53,3 +53,11 @@ def test_unknown_backend_rejected_by_config(tmp_path):
     bad.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match="backend"):
         load_config(bad)
+
+
+def test_mock_cameras_share_one_trigger_clock_and_report_their_role(config):
+    cams = create_cameras(config.cameras, config.capture, mock=True)
+    clocks = {id(c._trigger_clock) for c in cams}
+    assert len(clocks) == 1 and None not in {c._trigger_clock for c in cams}
+    modes = [c.sync_info().trigger_mode for c in cams]
+    assert modes == ["Off", "On", "On"]  # master free-runs, slaves wait for trigger

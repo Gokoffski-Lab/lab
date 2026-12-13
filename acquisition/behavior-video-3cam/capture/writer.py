@@ -54,6 +54,7 @@ class WriterThread(threading.Thread):
 
         self._stop_requested = threading.Event()
         self._timestamp_rows: list[TimestampRow] = []
+        self._trigger_indices: list[int] = []
         self._process: subprocess.Popen | None = None
         self._returncode: int | None = None
         self._stderr_tail: str = ""
@@ -71,6 +72,11 @@ class WriterThread(threading.Thread):
     @property
     def timestamp_rows(self) -> list[TimestampRow]:
         return list(self._timestamp_rows)
+
+    @property
+    def trigger_indices(self) -> list[int]:
+        """Trigger index of each written frame, parallel to ``timestamp_rows``."""
+        return list(self._trigger_indices)
 
     @property
     def returncode(self) -> int | None:
@@ -135,6 +141,7 @@ class WriterThread(threading.Thread):
                 frame_id=frame.frame_id,
             )
         )
+        self._trigger_indices.append(frame.trigger_index)
 
     def _shutdown_process(self) -> None:
         if self._process is None:

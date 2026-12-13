@@ -23,7 +23,7 @@ SOPs, workflows and software documentation for the Gokoffski lab (UC Irvine, Gav
 | DOD | metadata, PhNR, fVEP, flatmount RBPMS, optic nerve, LFP |
 | GCR (Glaucoma) | metadata, PhNR, fVEP, flatmount rabies, optic nerve, LFP |
 | Amblyopia – Rats | metadata, PhNR, fVEP, pERG, LFP, behavior (PDCT) |
-| Amblyopia – Ferrets | metadata, behavior, ephys (NeuroShank / NeuroGrid) |
+| Amblyopia – Ferrets | metadata, [behavior (3-camera video)](workflows/behavior-video-ferret.md), ephys (NeuroShank / NeuroGrid) |
 | mTOR/Rheb | metadata, PhNR, fVEP, pERG, LFP, behavior (VCA) |
 
 Abbreviations: WET whole eye transplant · GCR glaucoma · PRT pupillary reflex test · VCA visual cliff assay ·

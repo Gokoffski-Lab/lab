@@ -4,6 +4,7 @@ timestamp sidecars, flag/auto_flag sets -- all against shared/python/behavior_sc
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -12,64 +13,67 @@ from behavior_schema.session_metadata import CameraInfo, SessionMetadata
 from behavior_schema.timestamps import TimestampRow, read_timestamps_csv, write_timestamps_csv
 from behavior_schema.trials import read_trials_csv, write_trials_csv
 from storage.metadata import build_session_metadata
+from labnaming import is_valid, parse_filename
 from storage.naming import (
     SessionDirectoryExistsError,
     create_session_directory,
+    known_animal_ids,
     session_dir_name,
     session_dir_path,
+    trial_sync_filename,
     trial_timestamps_filename,
     trial_video_filename,
 )
 from storage.trial_record import build_trial_record
 
 
-def test_session_dir_name_matches_spec_pattern():
-    assert session_dir_name("R042", "pdct-pilot", "20260811", "WL") == "R042_pdct-pilot_20260811_WL"
+def test_session_dir_is_under_project_and_labnaming_style():
+    assert session_dir_name("F000", "20261213") == "sub-F000_ses-20261213"
+    assert session_dir_path(Path("root"), "amblyopia-ferret", "F000", "20261213") == Path(
+        "root/amblyopia-ferret/sub-F000_ses-20261213"
+    )
+
+
+def test_session_dir_rejects_ids_labnaming_would_reject():
+    with pytest.raises(ValueError):
+        session_dir_name("F-000", "20261213")
 
 
 def test_create_session_directory_never_overwrites(tmp_path):
-    path = create_session_directory(tmp_path, "R042", "pdct-pilot", "20260811", "WL")
+    path = create_session_directory(tmp_path, "amblyopia-ferret", "F000", "20261213")
     assert path.is_dir()
-    assert path == session_dir_path(tmp_path, "R042", "pdct-pilot", "20260811", "WL")
-
     with pytest.raises(SessionDirectoryExistsError):
-        create_session_directory(tmp_path, "R042", "pdct-pilot", "20260811", "WL")
+        create_session_directory(tmp_path, "amblyopia-ferret", "F000", "20261213")
 
 
-def test_trial_video_filename_matches_spec_pattern():
-    start = datetime(2026, 8, 11, 9, 5)
-    name = trial_video_filename("R042", "pdct-pilot", "20260811", "WL", start, trial_number=1)
-    assert name == "R042_pdct-pilot_20260811_WL_0905_t001.mp4"
-
-    name_42 = trial_video_filename("R042", "pdct-pilot", "20260811", "WL", start, trial_number=42)
-    assert name_42.endswith("_t042.mp4")
+def test_known_animal_ids_lists_prior_sessions(tmp_path):
+    create_session_directory(tmp_path, "amblyopia-ferret", "F001", "20261212")
+    create_session_directory(tmp_path, "amblyopia-ferret", "F000", "20261213")
+    assert known_animal_ids(tmp_path, "amblyopia-ferret") == ["F000", "F001"]
+    assert known_animal_ids(tmp_path, "other-project") == []
 
 
-def test_trial_timestamps_filename_matches_video_basename():
-    start = datetime(2026, 8, 11, 9, 5)
-    video = trial_video_filename("R042", "pdct-pilot", "20260811", "WL", start, trial_number=1)
-    timestamps = trial_timestamps_filename("R042", "pdct-pilot", "20260811", "WL", start, trial_number=1)
-    assert timestamps == video.removesuffix(".mp4") + "_timestamps.csv"
+def test_trial_file_names_are_labnaming_compliant_and_carry_the_view():
+    video = trial_video_filename("F000", "20261213", "top", 1, "video")
+    assert video == "sub-F000_ses-20261213_stim-top_run-01_video.mp4"
+    assert is_valid(video)
+    ts = trial_timestamps_filename("F000", "20261213", "top", 1, "video")
+    assert ts == "sub-F000_ses-20261213_stim-top_run-01_video.timestamps.csv"
+    assert parse_filename(ts)["ext"] == "timestamps.csv"
+    sync = trial_sync_filename("F000", "20261213", 12, "video")
+    assert sync == "sub-F000_ses-20261213_run-12_video.sync.csv"
+    assert is_valid(sync)
 
 
-def test_view_token_is_off_by_default_and_opt_in():
-    start = datetime(2026, 8, 11, 9, 5)
-    default = trial_video_filename("R042", "pdct-pilot", "20260811", "WL", start, trial_number=1)
-    assert "lateral" not in default
-
-    with_view = trial_video_filename(
-        "R042", "pdct-pilot", "20260811", "WL", start, trial_number=1,
-        view="lateral", include_view_token=True,
-    )
-    assert with_view == "R042_pdct-pilot_20260811_WL_lateral_0905_t001.mp4"
+def test_views_never_collide():
+    names = {trial_video_filename("F000", "20261213", v, 3, "video") for v in ("top", "left", "right")}
+    assert len(names) == 3
 
 
-def test_view_token_requires_a_view_name():
-    start = datetime(2026, 8, 11, 9, 5)
+def test_trial_number_is_limited_to_two_digits():
+    trial_video_filename("F000", "20261213", "top", 99, "video")
     with pytest.raises(ValueError):
-        trial_video_filename(
-            "R042", "pdct-pilot", "20260811", "WL", start, trial_number=1, include_view_token=True
-        )
+        trial_video_filename("F000", "20261213", "top", 100, "video")
 
 
 def test_build_trial_record_maps_outcome_to_schema_fields():
@@ -108,7 +112,7 @@ def test_build_session_metadata_maps_config_and_runtime_info():
 def test_full_session_round_trip_via_acquisition_naming_and_glue(tmp_path):
     """A4's proof: build a real session directory using only this app's own
     naming/glue code plus the shared schema writers, then read it all back."""
-    session_dir = create_session_directory(tmp_path, "R042", "pdct-pilot", "20260811", "WL")
+    session_dir = create_session_directory(tmp_path, "pdct-pilot", "R042", "20260811")
 
     meta = build_session_metadata(
         animal_id="R042", project_name="pdct-pilot", date="20260811",
@@ -126,7 +130,7 @@ def test_full_session_round_trip_via_acquisition_naming_and_glue(tmp_path):
         outcome1, trial1_start, flags=frozenset(), note="", n_frames=1275, dropped_frames=0, achieved_fps=30.0
     )
     write_timestamps_csv(
-        session_dir / trial_timestamps_filename("R042", "pdct-pilot", "20260811", "WL", trial1_start, 1),
+        session_dir / trial_timestamps_filename("R042", "20260811", "top", 1, "video"),
         [TimestampRow(frame_index=i, hardware_timestamp_ns=i * 1_000_000, frame_id=i) for i in range(5)],
     )
 
@@ -141,14 +145,14 @@ def test_full_session_round_trip_via_acquisition_naming_and_glue(tmp_path):
 
     write_trials_csv(session_dir / "trials.csv", [record1, record2])
 
-    video1_path = session_dir / trial_video_filename("R042", "pdct-pilot", "20260811", "WL", trial1_start, 1)
+    video1_path = session_dir / trial_video_filename("R042", "20260811", "top", 1, "video")
     video1_path.write_bytes(b"fake-mp4-bytes")
 
     # -- read it all back --
     reloaded_meta = SessionMetadata.read_json(session_dir / "session_metadata.json")
     schema_version, reloaded_trials = read_trials_csv(session_dir / "trials.csv")
     _, reloaded_timestamps = read_timestamps_csv(
-        session_dir / trial_timestamps_filename("R042", "pdct-pilot", "20260811", "WL", trial1_start, 1)
+        session_dir / trial_timestamps_filename("R042", "20260811", "top", 1, "video")
     )
 
     assert reloaded_meta == meta
@@ -158,4 +162,4 @@ def test_full_session_round_trip_via_acquisition_naming_and_glue(tmp_path):
     assert reloaded_trials[1].included is False
     assert len(reloaded_timestamps) == 5
     assert video1_path.exists()
-    assert session_dir.name == "R042_pdct-pilot_20260811_WL"
+    assert session_dir.name == "sub-R042_ses-20260811"

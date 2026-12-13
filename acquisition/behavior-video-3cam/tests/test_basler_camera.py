@@ -16,7 +16,7 @@ import time
 import pytest
 
 # Must be set before pylon's transport layer factory first initializes.
-os.environ.setdefault("PYLON_CAMEMU", "1")
+os.environ.setdefault("PYLON_CAMEMU", "3")  # conftest normally sets this first
 
 from capture.basler_camera import BaslerCamera, ticks_to_ns  # noqa: E402
 from capture.camera_backend import CameraBackend, CameraError  # noqa: E402
@@ -130,3 +130,84 @@ def test_emulator_streams_mono8_frames_event_driven():
     assert ids == sorted(ids) and len(set(ids)) == len(ids)
     # Frames arrive on pylon's grab thread, not the caller's (invariant 3).
     assert threading.main_thread().name not in threads
+
+
+# -- three emulated cameras together (the ferret rig shape) -------------------
+
+EMULATOR_SERIALS = ("0815-0000", "0815-0001", "0815-0002")
+
+
+@needs_pylon
+def test_three_emulated_basler_cameras_stream_together():
+    cameras = [BaslerCamera(serial=s) for s in EMULATOR_SERIALS]
+    frames: dict[str, list[Frame]] = {s: [] for s in EMULATOR_SERIALS}
+    lock = threading.Lock()
+
+    def collector(serial):
+        def on_frame(frame):
+            with lock:
+                frames[serial].append(frame)
+        return on_frame
+
+    try:
+        for cam in cameras:
+            cam.open()
+            assert cam.load_user_set("Default")
+        for cam in cameras:
+            cam.start_streaming(collector(cam.serial))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and min(len(v) for v in frames.values()) < 20:
+            time.sleep(0.05)
+    finally:
+        for cam in cameras:
+            cam.close()
+
+    for serial, got in frames.items():
+        assert len(got) >= 20, serial
+        ids = [f.frame_id for f in got]
+        assert ids == sorted(ids), serial
+        assert got[0].image.ndim == 2
+
+
+@needs_pylon
+def test_sync_info_reads_trigger_nodes_without_writing():
+    cam = BaslerCamera(serial=EMULATOR_SERIALS[1])
+    try:
+        cam.open()
+        assert cam.load_user_set("Default")
+        info = cam.sync_info()
+        assert info is not None
+        assert info.trigger_mode in ("On", "Off")
+        assert info.trigger_selector is not None
+        # Reading twice gives the same answer: nothing was changed.
+        assert cam.sync_info() == info
+    finally:
+        cam.close()
+    assert cam.sync_info() is None  # closed
+
+
+@needs_pylon
+def test_rig_preflight_flags_an_unwired_emulator_rig(tmp_path):
+    """The emulator free-runs with no output line, so a master/slave rig
+    built on it must fail preflight with a trigger-wiring message per camera."""
+    from dataclasses import replace
+
+    from rig.camera_rig import CameraRig
+    from helpers import make_config
+
+    config = make_config(tmp_path)
+    config = replace(
+        config,
+        cameras=tuple(
+            replace(c, serial=s, user_set="Default") for c, s in zip(config.cameras, EMULATOR_SERIALS)
+        ),
+    )
+    rig = CameraRig.from_config(config, [BaslerCamera(serial=s) for s in EMULATOR_SERIALS])
+    try:
+        result = rig.preflight(tmp_path, min_free_gb=0, require_trigger_verified=True)
+    finally:
+        rig.stop()
+    assert not result.passed
+    assert all(result.user_set_verified.values())
+    for view in ("top", "left", "right"):
+        assert any(f.startswith(f"Camera {view} ") for f in result.failures), result.failures

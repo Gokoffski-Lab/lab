@@ -11,11 +11,28 @@ UserSet is loaded and verified, never edited here).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Callable
 
 from capture.frame import Frame
 
 FrameCallback = Callable[[Frame], None]
+
+
+@dataclass(frozen=True)
+class SyncInfo:
+    """Read-only trigger settings, as loaded from the camera's UserSet.
+
+    Used only to *verify* the rig's sync wiring at preflight (CLAUDE.md
+    "Multi-camera sync"). The app never writes any of these (invariant 7).
+    ``None`` means the camera does not expose that node.
+    """
+
+    trigger_mode: str | None  # "On" = waits for a trigger; "Off" = free-runs
+    trigger_source: str | None  # e.g. "Line1", "Line3", "Software"
+    trigger_selector: str | None  # e.g. "FrameStart"
+    line_selector: str | None  # the I/O line currently selected
+    line_source: str | None  # what that line outputs, e.g. "ExposureActive"
 
 
 class CameraBackend(ABC):
@@ -63,6 +80,11 @@ class CameraBackend(ABC):
     def stop_streaming(self) -> None:
         """Stops frame delivery. Idempotent if not currently streaming."""
         ...
+
+    def sync_info(self) -> SyncInfo | None:
+        """Trigger settings currently loaded on the camera, or None if this
+        backend can't report them. Read-only; call after ``load_user_set``."""
+        return None
 
     @property
     @abstractmethod

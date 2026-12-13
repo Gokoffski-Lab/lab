@@ -2,7 +2,7 @@
 validation, autocomplete, preflight checks, lock-on-start.
 
 Stock Qt widgets and standard layouts only (CLAUDE.md "GUI
-style"). Preflight logic itself lives in capture.preflight -- this class
+style"). Preflight logic itself lives in rig.camera_rig -- this class
 only renders the result and manages form lock state.
 """
 
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from capture.preflight import PreflightResult
+from rig.camera_rig import PreflightResult
 from app.config import MetadataConfig
 
 
