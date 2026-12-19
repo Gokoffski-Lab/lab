@@ -25,7 +25,40 @@ behaviour as the notebook. Do the pilot tile and the results/QC sections in the 
      import microsam_batch as mb; [mb.load_segmenter(mb.Settings(model=m, device='cpu')) for m in ('hvit_t_cells','hvit_b_cells')]"
    ```
 
-## Run
+## Run with `rbpms` (recommended)
+[`rbpms`](rbpms) wraps the steps below: it pulls the latest main, submits `job.sbatch` with the lab GPU account,
+and keeps track of each job's settings, log and output folder. The same commands work on the laptop (they run
+on HPC3 over `ssh hpc3`) and on a login node.
+```bash
+# once, on an HPC3 login node:
+~/lab/analysis/hpc3/microsam-count/rbpms setup      # writes ~/.config/lab-hpc3.env (private) and ~/bin/rbpms
+nano ~/.config/lab-hpc3.env                          # fill in LAB_GPU_ACCOUNT / LAB_CPU_ACCOUNT
+# once, on the laptop:
+ln -s ~/Documents/lab/analysis/hpc3/microsam-count/rbpms ~/.local/bin/rbpms
+
+rbpms submit /pub/$USER/rbpms/data /pub/$USER/rbpms/output-microsam/hvit_b_cells_ais_fields   # rbpms submit -h
+rbpms submit ... --test          # check the request with sbatch --test-only; queues nothing
+rbpms status                     # queued/running jobs and the last 7 days; `rbpms status <jobid>` for one
+rbpms logs -f                    # follow the latest job's log (Ctrl-C stops following, not the job)
+rbpms cancel                     # cancel the latest job (asks first; finished tiles are kept)
+rbpms fetch --counts             # laptop: copy counts/ and review/ of the latest job to ./output-microsam/
+```
+On the laptop, give HPC3 paths as absolute paths. Logs go to `~/rbpms-logs/` on HPC3, the job list to
+`~/.local/state/rbpms/jobs.tsv`. `rbpms` never lists or scans `/pub`; it only passes the folders you give it.
+
+### VSCode and the notebook on a compute node
+RCIC removes VSCode servers on login nodes; the only allowed way is their
+[compute-node sshd job](https://rcic.uci.edu/account/login.html#using-vscode). `rbpms` runs it for you:
+```bash
+rbpms vscode start          # CPU node (lab CPU account); --gpu for a GPU node, --time 2:00:00, --cpus 8
+```
+On the laptop this also points the `Host hpc3-*` block of `~/.ssh/config` at the job's port (it changes every job).
+In VSCode: *Remote-SSH: Connect to Host…* → the node name it prints (e.g. `hpc3-22-09`), open
+`~/lab/analysis/rbpms-count/microsam_count.ipynb` and pick the `rbpms-microsam` kernel
+(`~/miniforge3/envs/rbpms-microsam`). When done, close the remote window **and** run `rbpms vscode stop`:
+the job keeps billing until it is cancelled.
+
+## Run by hand
 ```bash
 cd ~/lab
 export LAB_GPU_ACCOUNT=<lab GPU account>     # `sbank balance statement -u $USER`; never commit it
