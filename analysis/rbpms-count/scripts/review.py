@@ -11,14 +11,19 @@ The workflow, after a batch run of `microsam_batch.py` has written `labels/`, `c
    `<run>/review/`: the tile image, the automatic labels and the cells table, named by a code
    (`T0001`, ...). The `review/` folder alone can be copied to another computer.
    In a fields run (`sampling="fields"`) every field is queued, whole retinas at a time, with the
-   clover centre (ONH) so the review shows which way and how far it is.
+   clover centre (ONH) so the review shows which way and how far it is. In a whole-retina run,
+   `build_fields` picks random 600 um review fields of varied profile instead (`fields`).
 2. **Review.** In Fiji (`review_fiji.groovy`) a reviewer corrects one point per cell, saved as
-   `review/points/<code>.csv`; or in napari a reviewer accepts, deletes or splits the cyan objects (clusters and dim
-   objects) and fixes anything else. Saving writes `review/corrected/<code>.tif` (the corrected
-   labels: one value per cell) and one line in `review/log.csv`.
+   `review/points/<code>.csv`. Or in napari a reviewer starts from micro-SAM's cells plus the
+   bright large objects (`start_labels`), checks the flagged outlines (`flag_cells`), and redraws,
+   splits, adds or deletes cells. Saving writes `review/corrected/<code>.tif` (the corrected
+   labels: one value per cell) and one line in `review/log.csv`. A few random cells per tile are
+   then traced by hand without showing their outline (`review/area_check.csv`).
 3. **Count.** `count_reviewed` compares each corrected tile with the automatic one and writes
    `review/reviewed_tiles.csv` (agreement per tile). `fold_reviewed` writes
    `counts/image_counts_reviewed.csv`, where reviewed tiles replace the automatic counts.
+   `cell_areas` writes the area of every reviewed cell and `area_agreement` compares outlines with
+   the hand traces.
    `stitch_retina` builds one whole-retina label TIF for viewing.
 
 A cell belongs to the tile whose core holds its centroid (`tiling.tile_owns`), in the automatic
@@ -27,6 +32,8 @@ and the corrected labels alike, so a cell on a tile border is counted once.
 from __future__ import annotations
 
 import csv
+import json
+import shutil
 import math
 import random
 import sys
@@ -47,7 +54,9 @@ QUEUE_COLUMNS = ["code", "round", "pick", "sample", "image", "tile", "x0", "y0",
                  "um_per_px", "auto_cells", "to_review", "queued_at",
                  # fields runs only: which field, and where the clover centre (ONH) is, in pixels
                  # of the whole image, so the review shows which way and how far the centre is
-                 "field", "region", "distance_um", "onh_x", "onh_y"]
+                 "field", "region", "distance_um", "onh_x", "onh_y",
+                 # review fields (`fields`): the field's profile and how many fields/cells share it
+                 "profile", "stratum_n", "stratum_cells"]
 FIJI_LOG_COLUMNS = ["code", "sample", "image", "tile", "reviewer", "saved_at", "seconds",
                     "auto_cells", "removed", "added", "final_cells", "note"]
 POINT_COLUMNS = ["x_px", "y_px", "origin"]          # origin: auto (kept) or added
@@ -61,7 +70,12 @@ REVIEWED_IMAGE_COLUMNS = ["sample", "image", "tiles", "tiles_reviewed", "auto_ce
                           "cells", "auto_cells_in_reviewed_tiles", "reviewed_cells_in_reviewed_tiles",
                           "area_mm2", "cells_per_mm2", "tissue_mm2", "cells_per_mm2_tissue",
                           "um_per_px"]
-FINAL_CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "in_core"]
+FINAL_CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "area_um2", "diameter_um", "in_core", "origin"]
+AREA_COLUMNS = ["code", "sample", "image", "tile", *FINAL_CELL_COLUMNS]
+CHECK_COLUMNS = ["code", "round", "reviewer", "saved_at", "y", "x", "status", "hand_px", "outline"]
+AGREE_AREA_COLUMNS = ["code", "round", "reviewer", "y", "x", "hand_um2", "outline_um2",
+                      "difference_um2", "ratio", "iou", "origin"]
+REPEAT_CELLS = 30        # cells traced a second time, to measure how much hand tracing itself varies
 MATCH_IOU = 0.5
 
 
@@ -290,10 +304,190 @@ def build_queue(run, n_tiles: int = 50, audit_fraction: float = 0.05, seed: int 
         if progress:
             print(f"  {sample} {image}: {len(qs)} tiles")
     tiling.write_csv_rows(rdir / "queue.csv", QUEUE_COLUMNS, queue + new)
+    _keep_run_settings(output, rdir)
     if progress:
         print(f"Round {rnd}: {len(new)} tiles queued ({sum(q['pick'] == 'audit' for q in new)} audit) "
               f"-> {rdir}")
     return new
+
+
+# ---------------------------------------------------------------- small fields, by profile
+FIELD_UM = 600.0         # at least 512 px in our images (the training patch), and minutes of work, not a whole tile
+
+
+def field_profile(cells: int, background: int, doubtful: int, area_mm2: float) -> str:
+    """What kind of place a field is. Density decides how crowded the cells are; `doubtful` = outlines that
+    were redrawn, split, or are still flagged; `background` = dim objects that were left out."""
+    d = cells / area_mm2
+    if cells == 0:
+        return "no cells"
+    name = "dense" if d >= 300 else "medium" if d >= 75 else "sparse"
+    if doubtful >= max(2, 0.2 * cells):
+        return name + ", doubtful outlines"
+    if name != "dense" and background > 2 * cells:
+        return name + ", much background"
+    return name
+
+
+def _fields_of_tile(r: dict, um: float) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """The tile's core cut into squares of about FIELD_UM: [(name, (x0, y0, x1, y1))]."""
+    i = tiling._as_int
+    x0, y0, x1, y1 = (i(r[k]) for k in ("core_x0", "core_y0", "core_x1", "core_y1"))
+    nx, ny = (max(1, round((b - a) * um / FIELD_UM)) for a, b in ((x0, x1), (y0, y1)))
+    xs, ys = np.linspace(x0, x1, nx + 1).astype(int), np.linspace(y0, y1, ny + 1).astype(int)
+    return [(f"{r['tile']}_f{b}{a}", (int(xs[a]), int(ys[b]), int(xs[a + 1]), int(ys[b + 1]))) for b in range(ny) for a in range(nx)]
+
+
+def build_fields(run, n_fields: int = 40, seed: int | None = None, channel: int = 1, data=None,
+                 min_tissue: float = 0.5, skip: Iterable = (), only: Iterable = (), progress: bool = True) -> list[dict]:
+    """Add a round of small random fields of every profile, from every image -> `<run>/review/`.
+
+    Fields are drawn at random inside each (image, profile) group: one of every group first, so rare kinds of
+    places are seen, then more from the groups with most cells, where errors change the count most. The group's size is kept with every field, which lets
+    `estimate_counts` weigh them back. `skip` = other runs whose reviewed tiles are left out;
+    `only` = images to use (part of the name), e.g. to leave out a retina without stained cells."""
+    output = Path(run).expanduser().resolve()
+    if is_fields_run(output):
+        raise SystemExit(f"{output} counted sampling fields (sampling=fields): review them with "
+                         "`review.py queue`, which takes every field. `fields` is for whole-retina runs.")
+    rdir, s = output / "review", mb.Settings(channel=channel)
+    queue = read_queue(rdir)
+    rnd = 1 + max([tiling._as_int(q["round"]) for q in queue] or [0])
+    rng = random.Random(rnd if seed is None else seed)
+    seen = [q for q in queue]
+    for other in skip:
+        done = reviewed_codes(review_dir(other))
+        seen += [q for q in read_queue(review_dir(other)) if q["code"] in done]
+    boxes: dict[str, list] = {}
+    for q in seen:
+        boxes.setdefault(q["image"], []).append([tiling._as_int(q[k]) for k in ("core_x0", "core_y0", "core_x1", "core_y1")])
+
+    by_image: dict[tuple, list[dict]] = {}
+    for r in tile_rows(output):
+        if not tiling._truthy(r.get("skipped_empty")) and (not only or any(o.lower() in r["image"].lower() for o in only)):
+            by_image.setdefault((r["sample"], r["image"]), []).append(r)
+    images = {(r["sample"], r["image"]): r for r in tiling.read_csv_rows(output / "counts" / "images.csv")}
+    groups: dict[tuple, list[dict]] = {}
+    planes = {}
+    for key, tiles in sorted(by_image.items()):
+        (src,) = mb.sources_from_survey([find_source(images[key], data)])
+        plane, um = mb.read_plane(src, channel)
+        um = um or s.default_um_per_px
+        bounds = mb.normalize_bounds(plane, s.norm_percentiles)
+        planes[key] = (src, um, bounds)
+        for r in tiles:
+            cells = tiling.read_csv_rows(output / "cells" / key[0] / f"{r['tile']}.csv")
+            xy = np.array([[float(c["x_px"]), float(c["y_px"])] for c in cells]).reshape(-1, 2)
+            for name, (x0, y0, x1, y1) in _fields_of_tile(r, um):
+                tissue = float((plane[y0:y1:4, x0:x1:4] > bounds[2]).mean())
+                if tissue < min_tissue:
+                    continue
+                inside = np.flatnonzero((xy[:, 0] >= x0) & (xy[:, 0] < x1) & (xy[:, 1] >= y0) & (xy[:, 1] < y1))
+                mine = [cells[i] for i in inside if cells[i]["status"] != "neighbour"]
+                n = sum(c["status"] == "counted" for c in mine)
+                doubt = sum(c["status"] in ("counted", "review_cluster") and (c.get("check", "") != "" or
+                            c.get("outline", "") in ("redrawn", "split") or c["status"] == "review_cluster") for c in mine)
+                prof = field_profile(n, sum(c["status"] in ("review_dim", "rejected_background") for c in mine), doubt,
+                                     (x1 - x0) * (y1 - y0) * (um / 1000) ** 2)
+                groups.setdefault((*key, prof), []).append(dict(row=r, tile=name, core=(x0, y0, x1, y1), cells=n, review=doubt))
+        del plane
+    picks, left = [], {}
+    for g, fs in groups.items():
+        ok = [f for f in fs if not any(f["core"][0] < b[2] and b[0] < f["core"][2] and f["core"][1] < b[3] and b[1] < f["core"][3]
+                                       for b in boxes.get(g[1], []))]
+        rng.shuffle(ok)
+        left[g] = ok
+    took = dict.fromkeys(left, 0)                    # one of each group first, then more where most cells are
+    weight = {g: math.sqrt(1 + sum(f["cells"] for f in groups[g])) for g in left}
+    while len(picks) < n_fields and any(left.values()):
+        g = max((g for g in sorted(left) if left[g]), key=lambda g: (took[g] == 0, weight[g] / (took[g] + 1)))
+        picks.append((g, left[g].pop()))
+        took[g] += 1
+    rng.shuffle(picks)
+    new = []
+    for i, (g, f) in enumerate(picks):
+        r, (x0, y0, x1, y1) = f["row"], f["core"]
+        um = planes[g[:2]][1]
+        m, j = s.margin_for(um), tiling._as_int
+        wx0, wy0 = max(j(r["x0"]), x0 - m), max(j(r["y0"]), y0 - m)
+        wx1, wy1 = min(j(r["x0"]) + j(r["w"]), x1 + m), min(j(r["y0"]) + j(r["h"]), y1 + m)
+        new.append(dict(code=f"T{len(queue) + i + 1:04d}", round=rnd, pick="field", sample=g[0], image=g[1], tile=f["tile"],
+                        x0=wx0, y0=wy0, w=wx1 - wx0, h=wy1 - wy0, core_x0=x0, core_y0=y0, core_x1=x1, core_y1=y1,
+                        is_right=r["is_right"] and x1 == j(r["core_x1"]), is_bottom=r["is_bottom"] and y1 == j(r["core_y1"]),
+                        um_per_px=um, auto_cells=f["cells"], to_review=f["review"], queued_at=_now(), profile=g[2],
+                        stratum_n=len(groups[g]), stratum_cells=sum(q["cells"] for q in groups[g]), _row=r))
+    for key in sorted({(q["sample"], q["image"]) for q in new}):
+        src, um, bounds = planes[key]
+        plane, _ = mb.read_plane(src, channel)
+        for q in [q for q in new if (q["sample"], q["image"]) == key]:
+            r, t = q["_row"], tile_from_row(q)
+            sl = (slice(t.y0, t.y0 + t.h), slice(t.x0, t.x0 + t.w))
+            _write_tif(rdir / "images" / f"{q['code']}.tif", mb.to_uint8(plane[sl], *bounds[:2]), um)
+            oy, ox = t.y0 - tiling._as_int(r["y0"]), t.x0 - tiling._as_int(r["x0"])
+            lab = _read_tif(output / "labels" / key[0] / f"{r['tile']}.tif")[oy:oy + t.h, ox:ox + t.w]
+            _write_tif(rdir / "auto" / f"{q['code']}.tif", lab, um)
+            here, rows = set(np.unique(lab).tolist()), []
+            for c in tiling.read_csv_rows(output / "cells" / key[0] / f"{r['tile']}.csv"):
+                if tiling._as_int(c["cell"]) in here:                # a cell centred in the next field is that field's
+                    mine = t.core_x0 <= float(c["x_px"]) < t.core_x1 and t.core_y0 <= float(c["y_px"]) < t.core_y1
+                    rows.append(c if mine else {**c, "in_core": False, "kept": False, "reason": "outside_core", "status": "neighbour"})
+            tiling.write_csv_rows(rdir / "auto" / f"{q['code']}.csv", mb.CELL_COLUMNS, rows)
+        del plane
+    tiling.write_csv_rows(rdir / "queue.csv", QUEUE_COLUMNS, queue + new)
+    _keep_run_settings(output, rdir)
+    if progress:
+        print(f"Round {rnd}: {len(new)} fields, {sum(q['auto_cells'] for q in new)} cells -> {rdir}")
+        for image in sorted({q["image"] for q in new}):
+            kinds = [q["profile"] for q in new if q["image"] == image]
+            print(f"  {image}: " + "; ".join(f"{kinds.count(k)} {k}" for k in sorted(set(kinds))))
+    return new
+
+
+def estimate_counts(run) -> list[dict]:
+    """Whole-image counts corrected from the reviewed fields -> `counts/image_counts_estimated.csv`.
+
+    In each (image, profile) group the mean correction per field (reviewed minus automatic) is multiplied
+    by the number of fields in the group and added to the automatic count. Groups with fewer than two
+    reviewed fields borrow the mean and spread of the same profile in the other images (`groups_borrowed`);
+    `groups_unknown` have no reviewed field of that profile anywhere and stay uncorrected.
+    The 95% range only covers the sampling of fields, not a reviewer's own errors."""
+    output = Path(run).expanduser().resolve()
+    q = {x["code"]: x for x in read_queue(output / "review") if x.get("pick") == "field"}
+    diff: dict[tuple, list[int]] = {}
+    size: dict[tuple, int] = {}
+    for x in q.values():
+        size[(x["sample"], x["image"], x["profile"])] = tiling._as_int(x["stratum_n"])
+    for a in count_reviewed(output):
+        if a["code"] in q:
+            diff.setdefault((a["sample"], a["image"], q[a["code"]]["profile"]), []).append(a["reviewed_cells"] - a["auto_cells"])
+    out = []
+    for info in tiling.read_csv_rows(output / "counts" / "image_counts.csv"):
+        key = (info["sample"], info["image"])
+        groups = {g: n for g, n in size.items() if g[:2] == key}
+        mine = sum(len(diff.get(g, [])) for g in groups)
+        if not mine:
+            continue
+        total, var, borrowed, unknown = 0.0, 0.0, 0, 0
+        for g, n in groups.items():
+            d = diff.get(g, [])
+            pool = d if len(d) >= 2 else [v for h, vs in diff.items() if h[2] == g[2] for v in vs]
+            if not pool:
+                unknown += 1
+                continue
+            borrowed += len(d) < 2
+            total += n * float(np.mean(d or pool))
+            v = float(np.var(pool, ddof=1)) if len(pool) > 1 else float(pool[0]) ** 2
+            k = max(1, len(d))
+            var += n * n * v / k * max(0.0, 1 - len(d) / n)
+        auto, half = tiling._as_int(info["cells"]), 1.96 * math.sqrt(var)
+        tissue = tiling._as_float(info.get("tissue_mm2"))
+        out.append(dict(sample=key[0], image=key[1], auto_cells=auto, estimate=round(auto + total),
+                        low=max(0, round(auto + total - half)), high=round(auto + total + half), fields_reviewed=mine,
+                        groups_borrowed=borrowed, groups_unknown=unknown,
+                        estimate_per_mm2_tissue=round((auto + total) / tissue, 1) if tissue else ""))
+    if out:
+        tiling.write_csv_rows(output / "counts" / "image_counts_estimated.csv", list(out[0]), out)
+    return out
 
 
 def reviewed_codes(rdir) -> set[str]:
@@ -311,6 +505,33 @@ def next_code(rdir, after: str | None = None) -> str | None:
 
 
 # ---------------------------------------------------------------- 2. one tile
+def _keep_run_settings(output: Path, rdir: Path) -> None:
+    """A copy of the run's settings in `review/`, so a reviewer given only that folder still has
+    the run's model and contrast rule."""
+    src = Path(output) / "counts" / "run.json"
+    if src.exists():
+        shutil.copy2(src, Path(rdir) / "run.json")
+
+
+def run_settings(rdir) -> dict:
+    """The run's settings: counts/run.json next to `review/`, else the copy inside it; {} if neither."""
+    rdir = Path(rdir)
+    for p in (rdir.parent / "counts" / "run.json", rdir / "run.json"):
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))["settings"]
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return {}
+
+
+def _min_contrast(rdir: Path) -> float:
+    """The run's contrast rule, or the default when the run's settings are not there."""
+    try:
+        return float(run_settings(rdir)["min_contrast"])
+    except (KeyError, TypeError, ValueError):
+        return mb.Settings.min_contrast
+
+
 def load_tile(rdir, code: str) -> dict:
     """Everything the review window shows for one tile.
 
@@ -328,8 +549,12 @@ def load_tile(rdir, code: str) -> dict:
     cells = tiling.read_csv_rows(rdir / "auto" / f"{code}.csv")
     status = np.zeros(int(labels.max(initial=0)) + 1, dtype=object)
     status[:] = ""
+    dim_below = _min_contrast(rdir)
     for c in cells:
         cid = tiling._as_int(c["cell"])
+        # runs made before the large_dim rule sent large background polygons to review as clusters
+        if c.get("reason") == "too_large" and (tiling._as_float(c.get("contrast")) or 0) < dim_below:
+            c["status"] = "rejected_background"
         if 0 < cid < len(status):
             status[cid] = c.get("status") or mb.STATUS.get(c.get("reason", ""), "")
     out = {}
@@ -465,6 +690,101 @@ def cell_diameter_px(um_per_px: float | None, s: "mb.Settings | None" = None,
     return (s.min_diameter_um + s.max_diameter_um) / 2 / um
 
 
+def start_labels(t: dict) -> np.ndarray:
+    """What the reviewer starts from: the counted cells plus the bright large objects. On the first
+    real retina most of those were one large RGC, so leaving them out undercounts."""
+    return np.where(t["counted"] > 0, t["counted"], t["clusters"]).astype(np.uint32)
+
+
+def flag_cells(labels: np.ndarray, image: np.ndarray, clusters: np.ndarray, diameter_px: float,
+               tile: "tiling.Tile | None" = None, min_solidity: float = 0.85) -> dict[int, str]:
+    """Outlines a person should look at, {label: why}: too large for one typical cell, ragged (one
+    soma plus background), or with two brightness peaks (perhaps two cells)."""
+    from skimage.measure import regionprops
+    own = None if tile is None else set(owned(labels, tile).tolist())
+    large = set(np.unique(clusters[clusters > 0]).tolist())
+    out = {}
+    for p in regionprops(labels.astype(np.int32)):
+        if own is not None and p.label not in own:
+            continue
+        why = []
+        if p.label in large:
+            why.append("large")
+        if p.solidity < min_solidity:
+            why.append("ragged")
+        if split_object(image[p.slice], p.image, diameter_px).max() > 1:
+            why.append("two cells?")
+        if why:
+            out[int(p.label)] = ", ".join(why)
+    return out
+
+
+def tile_flags(t: dict, labels: np.ndarray, diameter_px: float) -> dict[int, str]:
+    """The outlines to look at first: what `refine.py` could not settle, or for a run without it
+    every doubtful outline (`flag_cells`)."""
+    if not any(c.get("outline") for c in t["cells"]):
+        return flag_cells(labels, t["image"], t["clusters"], diameter_px, t["tile"])
+    own = set(owned(labels, t["tile"]).tolist())
+    return {i: c["check"] for c in t["cells"] if c.get("check") and (i := tiling._as_int(c["cell"])) in own}
+
+
+def redraw_object(image: np.ndarray, labels: np.ndarray, y: float, x: float, diameter_px: float,
+                  prompt, max_diameters: float = 4.0) -> tuple[int, str]:
+    """Outline the one cell at (y, x) again, in place. `prompt(points, is_cell)` is the model: (n, 2)
+    y,x points, the first on the cell, the others on its neighbours in the same outline; it returns a
+    mask of the image's shape.
+
+    Returns (new label, note). The note is "more" when the rest of the old outline holds another
+    bright cell and was left as an object, "both" when the new outline swallowed a second bright
+    spot (perhaps two cells still), else "". (0, "") and no change when the model gave nothing
+    cell-like."""
+    from scipy import ndimage as ndi
+    h, w = labels.shape
+    yi, xi = int(round(y)), int(round(x))
+    if not (0 <= yi < h and 0 <= xi < w):
+        return 0, ""
+    old = int(labels[yi, xi])
+    r = max(2, int(diameter_px / 4))                            # snap to the brightest spot near the pointer
+    sl = (slice(max(0, yi - r), yi + r + 1), slice(max(0, xi - r), xi + r + 1))
+    near = ndi.gaussian_filter(image[sl].astype(np.float32), 1.0)
+    if old:
+        near = np.where(labels[sl] == old, near, -1)
+    py, px = np.unravel_index(int(near.argmax()), near.shape)
+    py, px = py + sl[0].start, px + sl[1].start
+    others = []
+    if old:
+        pieces = split_object(image, labels == old, diameter_px)
+        smooth = ndi.gaussian_filter(image.astype(np.float32), 2.0)
+        here = float(smooth[py, px])
+        for k in range(1, int(pieces.max()) + 1):
+            if k != pieces[py, px]:
+                oy, ox = np.unravel_index(int(np.where(pieces == k, smooth, -1).argmax()), pieces.shape)
+                others.append((oy, ox, float(smooth[oy, ox]) >= 0.4 * here))
+    pts = np.array([(py, px)] + [o[:2] for o in others], float)
+    mask = prompt(pts, np.array([1] + [0] * len(others)))
+    if mask is None or not np.asarray(mask)[py, px]:
+        return 0, ""
+    comp, _ = ndi.label(np.asarray(mask) > 0)
+    mask = ndi.binary_fill_holes(comp == comp[py, px])
+    mask &= (labels == 0) | (labels == old)                     # never take pixels from another cell
+    if not (0.05 < mask.sum() / (math.pi * (diameter_px / 2) ** 2) < max_diameters ** 2):
+        return 0, ""
+    new, note = int(labels.max(initial=0)) + 1, ""
+    if old:
+        rest = (labels == old) & ~mask
+        labels[labels == old] = 0
+        if any(bright and rest[oy, ox] for oy, ox, bright in others):
+            comp, _ = ndi.label(rest)
+            for oy, ox, bright in others:
+                if bright and comp[oy, ox]:
+                    labels[comp == comp[oy, ox]] = old
+                    note = "more"
+        if not note and any(bright and mask[oy, ox] for oy, ox, bright in others):
+            note = "both"
+    labels[mask] = new
+    return new, note
+
+
 def add_pieces(dst: np.ndarray, pieces: np.ndarray) -> list[int]:
     """Write each piece of `pieces` into `dst` (in place) as a new object. Returns their labels."""
     new = []
@@ -544,16 +864,26 @@ def compare(auto: np.ndarray, final: np.ndarray, tile: tiling.Tile,
                 recall=round(matched / nf, 4) if nf else "", clusters_split=split)
 
 
-def final_cells_table(final: np.ndarray, tile: tiling.Tile, um_per_px) -> list[dict]:
+def final_cells_table(final: np.ndarray, tile: tiling.Tile, um_per_px, auto=None) -> list[dict]:
+    """One row per cell. `origin` (when the automatic labels are given): "auto" = micro-SAM's batch
+    outline unchanged, "edited" = redrawn, split, painted or drawn during review."""
     m = mb.measure(final, np.zeros(final.shape, np.uint8))
     um = mb._plausible(um_per_px)
     own = set(owned(final, tile).tolist())
+    same = set()
+    if auto is not None:
+        both = (final > 0) & (auto > 0)
+        pairs, n = np.unique(np.stack([final[both], auto[both]]), axis=1, return_counts=True)
+        fa, aa = np.bincount(final.ravel()), np.bincount(auto.ravel())
+        same = {int(f) for (f, a), k in zip(pairs.T, n) if k == fa[f] == aa[a]}
     rows = []
     for i, lid in enumerate(m["ids"]):
         px, py = tile.x0 + m["cx"][i], tile.y0 + m["cy"][i]
         rows.append(dict(cell=int(lid), x_px=round(px, 1), y_px=round(py, 1), area_px=int(m["area"][i]),
+                         area_um2=round(float(m["area"][i]) * um * um, 1) if um else "",
                          diameter_um=round(2 * math.sqrt(m["area"][i] / math.pi) * um, 2) if um else "",
-                         in_core=int(lid) in own))
+                         in_core=int(lid) in own,
+                         origin="" if auto is None else "auto" if int(lid) in same else "edited"))
     return rows
 
 
@@ -566,7 +896,7 @@ def save_review(rdir, code: str, final: np.ndarray, reviewer: str, opened_at: st
     final = np.asarray(final).astype(np.uint32)
     _write_tif(rdir / "corrected" / f"{code}.tif", final, t["um_per_px"])
     tiling.write_csv_rows(rdir / "corrected" / f"{code}.csv", FINAL_CELL_COLUMNS,
-                          final_cells_table(final, t["tile"], t["um_per_px"]))
+                          final_cells_table(final, t["tile"], t["um_per_px"], t["auto"]))
     c = compare(t["counted"], final, t["tile"], t["clusters"])
     try:
         minutes = round((datetime.now() - datetime.strptime(opened_at, "%Y-%m-%d %H:%M:%S")).total_seconds()
@@ -682,6 +1012,206 @@ def fold_reviewed(run) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- several reviewers
+def merge_reviews(run, sources) -> dict:
+    """Bring reviews done on copies of `<run>/review/` (one per reviewer) back into it: corrected tiles,
+    Fiji points, log lines and hand traces. A tile saved in both places keeps the newer save; every log
+    line is kept. Refuses a copy whose queue names a code for another place (a different queue).
+    Returns how many tiles and traces came in."""
+    rdir = review_dir(run)
+    queue = {q["code"]: q for q in read_queue(rdir)}
+    got = dict(tiles=0, older_skipped=0, traces=0)
+    for src in sources:
+        src = Path(src).expanduser().resolve()
+        if (src / "review" / "queue.csv").exists():
+            src = src / "review"
+        if src == rdir.resolve():
+            continue
+        for q in read_queue(src):
+            mine = queue.get(q["code"])
+            if mine and (mine["sample"], mine["tile"]) != (q["sample"], q["tile"]):
+                raise ValueError(f"{src}: {q['code']} is {q['tile']} there but {mine['tile']} here: not a copy "
+                                 "of this queue. Queue new rounds in one place only, then copy.")
+        for log_name, folder, suffixes, columns in (("log.csv", "corrected", (".tif", ".csv"), LOG_COLUMNS),
+                                                     ("fiji_log.csv", "points", (".csv",), FIJI_LOG_COLUMNS)):
+            here = tiling.read_csv_rows(rdir / log_name)
+            seen = {(r["code"], r.get("saved_at", ""), r.get("reviewer", "")) for r in here}
+            newest = {}
+            for r in here:
+                newest[r["code"]] = max(newest.get(r["code"], ""), r.get("saved_at", ""))
+            new = [r for r in tiling.read_csv_rows(src / log_name)
+                   if r["code"] in queue and (r["code"], r.get("saved_at", ""), r.get("reviewer", "")) not in seen]
+            if not new:
+                continue
+            for code in sorted({r["code"] for r in new}):
+                theirs = max(r.get("saved_at", "") for r in new if r["code"] == code)
+                if theirs <= newest.get(code, ""):
+                    got["older_skipped"] += 1
+                    continue
+                for suffix in suffixes:
+                    f = src / folder / f"{code}{suffix}"
+                    if f.exists():
+                        (rdir / folder).mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, rdir / folder / f.name)
+                got["tiles"] += 1
+            # the newest line of a code must come last (`last_by`), so keep the log in time order
+            tiling.write_csv_rows(rdir / log_name, columns, sorted(here + new, key=lambda r: r.get("saved_at", "")))
+        checks = {_check_key(r): r for r in read_checks(rdir)}
+        for r in read_checks(src):
+            k = _check_key(r)
+            if r["code"] in queue and (k not in checks or r.get("saved_at", "") > checks[k].get("saved_at", "")):
+                got["traces"] += k not in checks
+                checks[k] = r
+        if checks:
+            write_checks(rdir, sorted(checks.values(), key=lambda r: r.get("saved_at", "")))
+    return got
+
+
+def _check_key(r: dict) -> tuple:
+    return (r["code"], str(r.get("round", "")), r.get("reviewer", ""), str(r.get("y", "")), str(r.get("x", "")))
+
+
+# ---------------------------------------------------------------- 3. areas
+def cell_areas(run) -> list[dict]:
+    """Every reviewed cell this review counted, with its area -> `review/cell_areas.csv`."""
+    rdir = review_dir(run)
+    done, out = reviewed_codes(rdir), []
+    for q in read_queue(rdir):
+        if q["code"] not in done or not (rdir / "corrected" / f"{q['code']}.tif").exists():
+            continue
+        t = load_tile(rdir, q["code"])
+        out += [dict({k: q[k] for k in ("code", "sample", "image", "tile")}, **r)
+                for r in final_cells_table(t["corrected"], t["tile"], t["um_per_px"], t["auto"]) if r["in_core"]]
+    tiling.write_csv_rows(rdir / "cell_areas.csv", AREA_COLUMNS, out)
+    return out
+
+
+def outline_mask(outline: str, shape) -> np.ndarray:
+    """Pixels inside a traced outline "y x;y x;..." (pixel centres on whole numbers, as in napari)."""
+    from skimage.draw import polygon
+    yx = np.array([[float(v) for v in p.split()] for p in outline.split(";")])
+    out = np.zeros(shape, bool)
+    out[polygon(yx[:, 0], yx[:, 1], shape)] = True
+    return out
+
+
+def read_checks(rdir) -> list[dict]:
+    return tiling.read_csv_rows(Path(rdir) / "area_check.csv")
+
+
+def write_checks(rdir, rows: Sequence[dict]):
+    tiling.write_csv_rows(Path(rdir) / "area_check.csv", CHECK_COLUMNS, rows)
+
+
+def _spot(r: dict) -> tuple:
+    return r["code"], round(float(r["y"]), 1), round(float(r["x"]), 1)
+
+
+def cells_to_trace(rdir, code: str, n: int) -> list[tuple[float, float]]:
+    """Random cells of a reviewed tile still to be traced by hand, up to `n` per tile: a (y, x)
+    inside each. The order is fixed per tile, so a stopped session goes on where it was."""
+    t = load_tile(rdir, code)
+    if t["corrected"] is None:
+        return []
+    lab = t["corrected"]
+    had = [r for r in read_checks(rdir) if r["code"] == code and str(r["round"]) == "1"]
+    seen = {int(lab[int(float(r["y"])), int(float(r["x"]))]) for r in had}
+    ids = sorted(int(i) for i in owned(lab, t["tile"]))
+    random.Random(code).shuffle(ids)
+    from scipy import ndimage as ndi
+    box, out = ndi.find_objects(lab.astype(np.int32)), []
+    for i in [i for i in ids if i not in seen][: max(0, n - len(had))]:
+        sl = box[i - 1]
+        d = ndi.distance_transform_edt(np.pad(lab[sl] == i, 1))[1:-1, 1:-1]     # the innermost pixel
+        y, x = np.unravel_index(int(d.argmax()), d.shape)
+        out.append((float(y + sl[0].start), float(x + sl[1].start)))
+    return out
+
+
+def cells_to_repeat(rdir, reviewer: str, n: int = REPEAT_CELLS) -> dict[str, list[tuple[float, float]]]:
+    """The same `n` random cells for everyone, to trace a second time: {code: [(y, x), ...]}."""
+    checks = read_checks(rdir)
+    first = sorted({_spot(r) for r in checks if str(r["round"]) == "1" and r["status"] == "traced"})
+    random.Random(7).shuffle(first)
+    done = {_spot(r) for r in checks if str(r["round"]) == "2" and r["reviewer"] == reviewer}
+    out: dict[str, list] = {}
+    for code, y, x in first[:n]:
+        if (code, y, x) not in done:
+            out.setdefault(code, []).append((y, x))
+    return out
+
+
+def area_agreement(run) -> dict:
+    """Outlines against hand traces -> `review/area_agreement.csv`. Returns the summary: mean
+    difference (bias) and 95% limits of agreement, median ratio and overlap; `repeat_*` is hand
+    against hand for the cells traced twice."""
+    rdir = review_dir(run)
+    by_code: dict[str, list[dict]] = {}
+    for r in read_checks(rdir):
+        if r["status"] == "traced":
+            by_code.setdefault(r["code"], []).append(r)
+    rows = []
+    for code, rs in sorted(by_code.items()):
+        t = load_tile(rdir, code)
+        lab, um2 = t["corrected"], (t["um_per_px"] or 1.0) ** 2
+        if lab is None:
+            continue
+        origin = {r["cell"]: r["origin"] for r in final_cells_table(lab, t["tile"], t["um_per_px"], t["auto"])}
+        for r in rs:
+            lid = object_at(lab, float(r["y"]), float(r["x"]))
+            if not lid:                                  # the cell was deleted in a later review
+                continue
+            hand, cell = outline_mask(r["outline"], lab.shape), lab == lid
+            h, c = int(hand.sum()), int(cell.sum())
+            if h:
+                rows.append(dict(code=code, round=r["round"], reviewer=r["reviewer"], y=r["y"], x=r["x"],
+                                 hand_um2=round(h * um2, 1), outline_um2=round(c * um2, 1),
+                                 difference_um2=round((c - h) * um2, 1), ratio=round(c / h, 3),
+                                 iou=round(int((hand & cell).sum()) / int((hand | cell).sum()), 3),
+                                 origin=origin.get(lid, "")))
+    tiling.write_csv_rows(rdir / "area_agreement.csv", AGREE_AREA_COLUMNS, rows)
+    one = [r for r in rows if str(r["round"]) == "1"]
+    first = {_spot(r): r for r in one}
+    twice = [(first[_spot(r)], r) for r in rows if str(r["round"]) == "2" and _spot(r) in first]
+
+    def stats(a, b):
+        d = np.asarray(a, float) - np.asarray(b, float)
+        sd = float(d.std(ddof=1))
+        return dict(n=len(d), bias=float(d.mean()), low=float(d.mean() - 1.96 * sd), high=float(d.mean() + 1.96 * sd),
+                    ratio=float(np.median(np.asarray(a, float) / np.asarray(b, float))))
+    out = {"cells": len(one), "rows": rows}
+    if len(one) >= 3:
+        out.update(stats([r["outline_um2"] for r in one], [r["hand_um2"] for r in one]),
+                   iou=float(np.median([r["iou"] for r in one])))
+    if len(twice) >= 3:
+        out.update({f"repeat_{k}": v for k, v in
+                    stats([b["hand_um2"] for _, b in twice], [a["hand_um2"] for a, _ in twice]).items()})
+    return out
+
+
+def plot_agreement(summary: dict, path) -> None:
+    """Outline against hand trace, and the Bland-Altman plot."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    one = [r for r in summary["rows"] if str(r["round"]) == "1"]
+    hand, out = (np.array([r[k] for r in one], float) for k in ("hand_um2", "outline_um2"))
+    fig, ax = plt.subplots(1, 2, figsize=(9, 4), constrained_layout=True)
+    top = max(hand.max(), out.max()) * 1.05
+    ax[0].plot([0, top], [0, top], color="0.6", lw=1)
+    ax[0].scatter(hand, out, s=14, color="#2a6fbb", alpha=0.7)
+    ax[0].set(xlim=(0, top), ylim=(0, top), aspect="equal", xlabel="Hand-traced area (µm²)",
+              ylabel="Outline area (µm²)", title="Outline against hand trace")
+    ax[1].scatter((hand + out) / 2, out - hand, s=14, color="#2a6fbb", alpha=0.7)
+    ax[1].axhline(0, color="0.6", lw=1)
+    for k, ls in (("bias", "-"), ("low", "--"), ("high", "--")):
+        ax[1].axhline(summary[k], color="#b5452c", lw=1.2, ls=ls)
+    ax[1].set(xlabel="Mean of the two (µm²)", ylabel="Outline minus hand (µm²)",
+              title=f"Bland-Altman, {len(one)} cells: mean {summary['bias']:+.0f} µm²")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def stitch_retina(run, sample: str, image: str, path=None) -> Path:
     """One label TIF for a whole image: every counted cell (corrected where a tile was reviewed),
     each cell drawn whole by the tile that owns it. 32-bit, at the image's pixel size. Large:
@@ -739,8 +1269,19 @@ def main(argv=None):
     q.add_argument("--channel", type=int, default=mb.Settings.channel)
     q.add_argument("--data", default=None,
                    help="images folder here, when the batch ran elsewhere (paths in images.csv differ)")
+    f = sub.add_parser("fields", help="add a round of small random fields of every profile (recommended)")
+    f.add_argument("run")
+    f.add_argument("--fields", type=int, default=40)
+    f.add_argument("--seed", type=int, default=None)
+    f.add_argument("--channel", type=int, default=mb.Settings.channel)
+    f.add_argument("--data", default=None, help="images folder here, when the batch ran elsewhere")
+    f.add_argument("--skip-reviewed-in", nargs="*", default=[], help="other runs whose reviewed tiles are left out")
+    f.add_argument("--images", nargs="*", default=[], help="only these images (part of the name)")
     c = sub.add_parser("count", help="agreement per reviewed tile, and counts with reviewed tiles")
     c.add_argument("run")
+    m = sub.add_parser("merge", help="bring reviews done on copies of review/ back into the run")
+    m.add_argument("run")
+    m.add_argument("copies", nargs="+", help="the reviewers' review/ folders (or run folders)")
     st = sub.add_parser("stitch", help="whole-image label TIF")
     st.add_argument("run")
     st.add_argument("sample")
@@ -748,12 +1289,39 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.cmd == "queue":
         build_queue(a.run, a.tiles, a.audit, a.seed, mb.Settings(channel=a.channel), data=a.data)
+    elif a.cmd == "fields":
+        build_fields(a.run, a.fields, a.seed, a.channel, a.data, skip=a.skip_reviewed_in, only=a.images)
     elif a.cmd == "count":
         rows = count_reviewed(a.run)
         print(f"{len(rows)} reviewed tiles -> {review_dir(a.run) / 'reviewed_tiles.csv'}")
         if (Path(a.run) / "counts" / "image_counts.csv").exists():
             imgs = fold_reviewed(a.run)
             print(f"{len(imgs)} images -> {Path(a.run) / 'counts' / 'image_counts_reviewed.csv'}")
+            for e in estimate_counts(a.run):
+                print(f"  {e['image']}: {e['auto_cells']} automatic, about {e['estimate']} corrected from {e['fields_reviewed']} fields "
+                      f"(95% {e['low']} to {e['high']}; {e['groups_borrowed']} groups borrowed, {e['groups_unknown']} unknown)")
+        areas = cell_areas(a.run)
+        v = [r["area_um2"] for r in areas if r["area_um2"] != ""]
+        print(f"{len(areas)} cell areas -> {review_dir(a.run) / 'cell_areas.csv'}"
+              + (f" (median {np.median(v):.0f} um2)" if v else ""))
+        g = area_agreement(a.run)
+        if "bias" in g:
+            print(f"Area check, {g['n']} cells, outline minus hand trace: mean {g['bias']:+.0f} um2 "
+                  f"(95% limits {g['low']:+.0f} to {g['high']:+.0f}), median ratio {g['ratio']:.2f}, "
+                  f"median overlap {g['iou']:.2f}")
+            plot_agreement(g, review_dir(a.run) / "area_agreement.png")
+        elif g["cells"]:
+            print(f"Area check: {g['cells']} cells traced; the comparison needs at least 3")
+        if "repeat_bias" in g:
+            print(f"Hand tracing repeated, {g['repeat_n']} cells: mean {g['repeat_bias']:+.0f} um2 "
+                  f"(95% limits {g['repeat_low']:+.0f} to {g['repeat_high']:+.0f})")
+        import run_card
+        run_card.refresh(a.run)
+    elif a.cmd == "merge":
+        g = merge_reviews(a.run, a.copies)
+        print(f"{g['tiles']} reviewed tiles and {g['traces']} hand traces merged"
+              + (f"; {g['older_skipped']} older than the review here, not taken" if g["older_skipped"] else "")
+              + f". Then: python scripts/review.py count {a.run}")
     else:
         print(stitch_retina(a.run, a.sample, a.image))
 
