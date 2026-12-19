@@ -223,6 +223,18 @@ class BaslerCamera(CameraBackend):
             line_source=text("LineSource"),
         )
 
+    def frame_size(self) -> tuple[int, int] | None:
+        """(Width, Height) the UserSet left on the camera. Read-only."""
+        if self._camera is None:
+            return None
+        _, genicam = _import_pylon()
+        nodemap = self._camera.GetNodeMap()
+        width = _read_node(nodemap, genicam, "Width")
+        height = _read_node(nodemap, genicam, "Height")
+        if width is None or height is None:
+            return None
+        return (int(width), int(height))
+
     # -- streaming -----------------------------------------------------------
 
     def start_streaming(self, on_frame: FrameCallback) -> None:

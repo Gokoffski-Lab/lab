@@ -134,7 +134,8 @@ never in names). Auto-captured: camera serials + UserSet verification, app versi
 
 Per trial in `trials.csv` (shared schema, unchanged): `n_frames` = trigger
 indices with a frame from **every** camera; `dropped_frames` = queue drops +
-missing frames across cameras; `achieved_fps` = mean over cameras.
+missing triggers across cameras (a queue drop is not also a missing trigger);
+`achieved_fps` = mean over cameras of live frames / trial duration (pre-roll excluded).
 Per camera per trial: `camera_stats.csv`. Per frame across views: `*.sync.csv`.
 
 ## Trial annotation
@@ -189,7 +190,8 @@ feature: preflight blocks below `min_free_gb`; staging copies to
 
 ## Preflight checks
 
-Per camera: detected · UserSet1 loaded and verified · trigger settings match its
+Per camera: detected · UserSet1 loaded and verified · image size equals `[capture]`
+width × height (the writer also rejects wrong-sized frames) · trigger settings match its
 role (or warning if unreadable and `require_trigger_verified = false`). Rig:
 FFmpeg available · free disk above threshold. Any failure blocks the session.
 

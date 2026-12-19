@@ -213,3 +213,71 @@ def test_two_trials_get_run_01_and_run_02(tmp_path):
         assert sorted({(s.trial_number, s.view) for s in stats}) == sorted((t, v) for t in (1, 2) for v in VIEWS)
     finally:
         teardown(rig, clock)
+
+
+def test_queue_drops_are_not_also_counted_as_missing_triggers(tmp_path, monkeypatch):
+    import capture.recording_session as rs
+    from capture.frame_queue import BoundedFrameQueue
+
+    class EveryThirdDropped(BoundedFrameQueue):
+        def __init__(self, maxsize):
+            super().__init__(maxsize)
+            self._n = 0
+
+        def put_or_drop(self, frame):
+            self._n += 1
+            if self._n % 3 == 0:
+                with self._lock:
+                    self._dropped_count += 1
+                return False
+            return super().put_or_drop(frame)
+
+    monkeypatch.setattr(rs, "BoundedFrameQueue", EveryThirdDropped)
+    controller, rig, clock = make_session(tmp_path)
+    try:
+        _record_one_trial(controller, rig)
+        stats = read_camera_stats_csv(tmp_path / "camera_stats.csv")
+        assert all(s.queue_dropped > 0 for s in stats)
+        assert all(s.missing_triggers == 0 for s in stats), stats
+        (record,) = controller.trial_records()
+        assert record.dropped_frames == sum(s.queue_dropped for s in stats)
+    finally:
+        teardown(rig, clock)
+
+
+def test_achieved_fps_leaves_out_preroll_frames(tmp_path):
+    from dataclasses import replace
+
+    config = make_config(tmp_path)
+    config = replace(config, capture=replace(config.capture, preroll_buffer_s=0.5))  # 30 frames at 60 fps
+    controller, rig, clock = make_session(tmp_path, config=config)
+    try:
+        assert wait_until(lambda: all(c.controller.frames_received > 40 for c in rig.cameras))
+        _record_one_trial(controller, rig, seconds=0.5)
+        (record,) = controller.trial_records()
+        # Counting the 30 pre-roll frames would report ~120 fps.
+        assert 40 < record.achieved_fps < 80, record.achieved_fps
+    finally:
+        teardown(rig, clock)
+
+
+def test_writer_refuses_frames_of_the_wrong_size(tmp_path):
+    import numpy as np
+    import pytest
+
+    from capture.frame import Frame
+    from capture.frame_queue import BoundedFrameQueue
+    from capture.writer import WriterError, WriterThread
+
+    q = BoundedFrameQueue(maxsize=4)
+    writer = WriterThread(
+        frame_queue=q, output_path=tmp_path / "x.mp4", width=16, height=16, fps=60,
+        codec="libx264", crf=28, pixel_format="yuv420p",
+        preroll_frames=[Frame(np.zeros((24, 16), dtype=np.uint8), 0, 0, 0)],
+    )
+    writer.start()
+    writer.stop()
+    writer.join(timeout=30)
+    with pytest.raises(WriterError, match="16x24"):
+        writer.raise_if_failed()
+    assert writer.frames_written == 0
