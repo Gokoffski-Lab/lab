@@ -5,6 +5,7 @@ One page per assay or pipeline, all written from the [template](_template.md).
 | Workflow | Code | Doc status |
 |---|---|---|
 | [Behavior video (PDCT)](behavior-video-pdct.md) | `acquisition/behavior-video/`, `analysis/behavior-video/` | outline |
+| [Behavior video (3 cameras, ferret)](behavior-video-ferret.md) | `acquisition/behavior-video-3cam/` | draft, not yet run on the rig |
 | [Visual stimuli](visual-stimuli.md) | `acquisition/stimuli/` | outline |
 | [Ephys `.pl2` conversion](ephys-pl2-conversion.md) | `acquisition/ephys/` | outline |
 | [ERG / VEP export](erg-export.md) | `acquisition/erg/` | outline, code to build |

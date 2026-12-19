@@ -1,0 +1,113 @@
+# 3-camera acquisition configuration (Amblyopia - Ferrets rig).
+# Every threshold, path, keybinding, and encoder setting the app uses reaches
+# code through this file -- see CLAUDE.md "Conventions". Nothing here is a
+# literal in code.
+
+[app]
+version = "0.1.0"
+rig_id = "ferret-rig-1"
+
+# One [[cameras]] table per view (invariant 1). Three Basler cameras today.
+#   name     view label, letters/digits only (goes into file names)
+#   backend  "basler" (pypylon) or "spinnaker" (PySpin)
+#   role     how the camera is triggered -- see CLAUDE.md "Multi-camera sync":
+#              "master"   free-runs and outputs a pulse per exposure on an I/O line
+#              "slave"    TriggerMode=On, FrameStart on the master's pulse
+#              "external" TriggerMode=On, all cameras driven by an external TTL
+#            Either exactly one master + slaves, or all external.
+#            The trigger settings themselves live in UserSet1 (pylon Viewer);
+#            the app only verifies them (invariant 7).
+#   codec    optional per-camera override of [encoder] codec
+[[cameras]]
+serial = "REPLACE_WITH_TOP_SERIAL"
+name = "top"
+user_set = "UserSet1"
+backend = "basler"
+role = "master"
+
+[[cameras]]
+serial = "REPLACE_WITH_LEFT_SERIAL"
+name = "left"
+user_set = "UserSet1"
+backend = "basler"
+role = "slave"
+
+[[cameras]]
+serial = "REPLACE_WITH_RIGHT_SERIAL"
+name = "right"
+user_set = "UserSet1"
+backend = "basler"
+role = "slave"
+
+[capture]
+# Must match the frame rate set in the master's UserSet1 (or the TTL rate).
+fps = 60
+width = 1280
+height = 720
+queue_maxsize = 240
+preview_fps = 15
+preroll_buffer_s = 2.0
+
+[encoder]
+codec = "h264_qsv"
+fallback_codec = "libx264"
+crf = 18
+pixel_format = "yuv420p"
+
+[sync]
+# Max spread (ms) of the same frame interval across cameras. Triggered
+# cameras agree to microseconds; free-running ones drift by ms within seconds.
+tolerance_ms = 1.0
+# Live sync status looks back this far.
+window_s = 2.0
+# A camera that delivers nothing for this long = sync LOST.
+lost_after_s = 1.0
+# At trial stop, wait at most this long for every camera to reach the
+# common last trigger.
+stop_wait_s = 0.5
+# Fail preflight when a camera can't report its trigger settings.
+require_trigger_verified = true
+
+[paradigm]
+active = "ferret"
+
+[trial_timing]
+# See CLAUDE.md "Trial state machine". All in seconds.
+min_trial_duration_s = 5
+suspicious_duration_s = 10
+max_trial_duration_s = 600
+
+[keymap]
+# key -> reason_code. Placeholder ferret codes until the task is settled.
+E = "experimenter_error"
+O = "out_of_view"
+N = "not_engaged"
+V = "other_invalid"
+
+[reason_code_labels]
+experimenter_error = "Handling/placement error"
+out_of_view = "Animal left the field of view"
+not_engaged = "Animal did not engage with the task"
+other_invalid = "Generic; reason assigned later"
+
+[metadata]
+projects = ["amblyopia-ferret"]
+experimenter_initials = ["WL"]
+# labnaming sub-<id>: letters and digits only. Fake IDs in examples (F000).
+animal_id_regex = "^[A-Za-z0-9]+$"
+
+[storage]
+session_root = "./sessions"
+min_free_gb = 20
+# labnaming modality (shared/vocab.json) for trial videos and sidecars.
+modality = "video"
+# Trial number is labnaming's two-digit run-NN, so at most 99.
+max_trials_per_session = 99
+
+[staging]
+# Generic mounted path / rsync / robocopy target -- never institution-specific.
+target_path = ""
+checksum_algorithm = "sha256"
+
+[logging]
+level = "INFO"
