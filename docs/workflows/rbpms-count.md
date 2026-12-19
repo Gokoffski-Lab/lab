@@ -57,38 +57,54 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
      retina: polygons over dim background); hidden in review, can be pulled back;
    - `rejected_small`: debris; `neighbour`: belongs to the next tile.
 
+   Before this, outlines that are dented (solidity below 0.945) or too large are redrawn one by one with
+   click prompts (`scripts/refine.py`, on by default): merged cells split, ragged outlines redrawn, smooth filled
+   cells up to 42 µm counted, unresolved shapes with solidity below 0.85 set to `rejected_background`, other
+   unresolved ones flagged in the `check` column. `--labels-from <run>` adds this to a finished run.
+   `scripts/compare_imaris.py` matches a run with Imaris Spots.
+
    `labels/<retina>/<tile>.tif` holds every object of the padded window, numbered as `cells/<retina>/<tile>.csv`.
    Tiles are appended to `counts/tiles.csv` as they finish, so a run resumes; changed settings need a new folder.
    In a fields run each field is a tile whose core is the field (plus the usual margin), and
    `counts/field_counts.csv` gives cells and cells/mm² per field.
-2. **Review queue** (notebook section 8, or `python scripts/review.py queue <run> --tiles 50`). Fields run: every
-   field of whole retinas, up to 50 per round, with the clover centre recorded per field (`onh_x`, `onh_y`). Grid
-   run: picks 50 tiles per round: an equal share per retina, at even steps from fewest to most review objects, plus 5% audit tiles with
+2. **Review queue**. Sampling-fields run (notebook section 8, or `python scripts/review.py queue <run> --tiles 50`):
+   every field of whole retinas, up to 50 per round, with the clover centre recorded per field (`onh_x`, `onh_y`).
+   Whole-retina (grid) run: `python scripts/review.py fields <run> --fields 40` takes random 0.6 mm fields, grouped
+   by retina and profile (density, share of doubtful outlines, much background): one per group, then more where
+   most cells are. The group sizes are kept, so `count` can correct whole retinas with a 95% range
+   (`counts/image_counts_estimated.csv`). Or whole tiles with `queue`: 50 per
+   round, an equal share per retina, at even steps from fewest to most review objects, plus 5% audit tiles with
    nothing flagged; at least a quarter tissue; never a tile from an earlier round. Shuffled, named `T0001`…, and
    copied (8-bit tile image, automatic labels, cells table) into `<run>/review/`, which alone is enough to review on
    another computer.
 3. **Review in Fiji** (`scripts/review_fiji.groovy`, points): yellow points on the counted cells, cyan crosses on
    the unsure objects, white box = the field, yellow arrow and distance to the ONH. Add, remove or move points;
    saving writes `review/points/<code>.csv` and a line in `review/fiji_log.csv`. Only points inside the box count.
-   **Or review in napari** (`python scripts/review_napari.py <run> --reviewer <initials>`). One tile per window, with
-   micro-SAM's annotator (embeddings cached in `review/embeddings/`) and layers for counted cells (magenta),
-   clusters (cyan), dim objects (yellow), neighbours and the counting area. Keys: Shift-A accept as one cell,
-   Shift-W automatic split (watershed from brightness peaks at least half a cell apart; cell size from the tile's
-   counted cells), Shift-X delete, Shift-N save and next; micro-SAM point prompts and napari's paint tools also
-   work. Saving writes `review/corrected/<code>.tif` and `.csv` and a line in `review/log.csv` (reviewer, minutes,
-   kept, removed, added, clusters split, undecided).
+   **Or review in napari** (`python scripts/review_napari.py <run> --reviewer <initials>`). One tile per window. The
+   `cells` layer starts with the counted cells plus the bright objects over the size limit; outlines that are large,
+   ragged (solidity below 0.85) or have two brightness peaks are cyan. Dim objects and background are hidden. Keys:
+   Shift-F next cyan outline, Shift-R redraw the cell under the mouse with micro-SAM (on a 640 px patch centred on
+   it; neighbours in the same outline are given as negative points), Shift-D draw by hand, Shift-W watershed split,
+   Shift-X delete, Shift-A take a hidden object, Shift-Z undo, Shift-N save and go on. Saving writes
+   `review/corrected/<code>.tif` and `.csv` and a line in `review/log.csv`. Then 15 random cells per tile are traced
+   by hand without showing their outline (`review/area_check.csv`); `--repeat-check` traces 30 of them again.
 4. **Counts after review** (notebook section 9, or `python scripts/review.py count <run>`). Compares each corrected
    tile with micro-SAM's (cells matched at IoU ≥ 0.5, both restricted to cells the tile owns; for Fiji points,
    automatic points left in place) in
    `review/reviewed_tiles.csv`, and writes `counts/image_counts_reviewed.csv`, where reviewed tiles replace the
-   automatic counts; in a fields run `counts/field_counts.csv` gets the reviewed count per field. `python scripts/review.py stitch <run> <retina> <image>` builds one whole-retina label TIF.
-5. **Fine-tuning** (planned): train micro-SAM on the corrected tiles on HPC3, holding out whole animals, and use the
-   new model only if it beats the current one on them.
+   automatic counts; in a fields run `counts/field_counts.csv` gets the reviewed count per field. `python scripts/review.py stitch <run> <retina> <image>` builds one whole-retina label TIF. Also
+   writes `review/cell_areas.csv` (area of every reviewed cell) and `review/area_agreement.csv` and `.png` (outlines
+   against hand traces, Bland-Altman).
+5. **Fine-tuning** (`scripts/finetune.py`): triage the new outlines, export 512 px crops in which every cell is
+   outlined, train both parts of micro-SAM together on HPC3 (`finetune.sbatch`), and score on a retina the model never
+   saw. Use the new model only if it beats the current one there. Only napari corrections train (Fiji saves points,
+   not outlines). Versions, sharing and promotion: `analysis/rbpms-count/MODELS.md`.
 
 ## Outputs
 
 | Artifact | Location (in `output-microsam/<run>/`) | Purpose |
 |---|---|---|
+| Run summary | `RUN.md` | settings, counts, review state |
 | Tile ledger, image counts | `counts/tiles.csv`, `counts/image_counts.csv` | resumable per-tile record; one row per image, with objects to review |
 | Per-object table | `cells/<retina>/<tile>.csv` | every object: size, contrast, `status` |
 | Labels and overlays | `labels/<retina>/<tile>.tif`, `overlays/<retina>/<tile>.jpg` | all objects of the padded tile; quick look |

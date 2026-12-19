@@ -140,6 +140,38 @@ class TestReview(unittest.TestCase):
         self.assertEqual(whole.shape, self.img.shape)
         self.assertEqual(len(np.unique(whole[whole > 0])), img["cells"])
 
+    @unittest.skipIf(skimage is None, "scikit-image is not installed")
+    def test_areas_and_hand_traces(self):
+        rv.build_queue(self.out, n_tiles=2, audit_fraction=0, seed=1, progress=False)
+        code = rv.read_queue(self.rdir)[0]["code"]
+        t = rv.load_tile(self.rdir, code)
+        start = rv.start_labels(t)
+        self.assertEqual(len(np.unique(start)), len(np.unique(t["counted"])) + 1)      # plus the cluster
+        big = int(t["clusters"].max())
+        ys, xs = np.nonzero(start == big)
+        start[ys[: len(ys) // 2], xs[: len(xs) // 2]] = 0
+        rv.save_review(self.rdir, code, start, "AB", rv._now())
+        areas = rv.cell_areas(self.out)
+        self.assertEqual([r["cell"] for r in areas if r["origin"] == "edited"], [big])
+        for r in areas:
+            self.assertAlmostEqual(r["area_um2"], r["area_px"] * UM_PER_PX ** 2, delta=0.06)
+        spots = rv.cells_to_trace(self.rdir, code, 4)
+        self.assertEqual(spots, rv.cells_to_trace(self.rdir, code, 4))                 # same order again
+        a = np.linspace(0, 2 * np.pi, 60)
+        for rnd, r in ((1, 10), (2, 11)):
+            for y, x in spots:
+                text = ";".join(f"{y + r * np.sin(v):.2f} {x + r * np.cos(v):.2f}" for v in a)
+                rv.write_checks(self.rdir, rv.read_checks(self.rdir) + [dict(
+                    code=code, round=rnd, reviewer="AB", y=y, x=x, status="traced", outline=text)])
+            if rnd == 1:
+                self.assertEqual(rv.cells_to_trace(self.rdir, code, 4), [])
+                self.assertEqual(len(rv.cells_to_repeat(self.rdir, "AB")[code]), len(spots))
+        self.assertEqual(rv.cells_to_repeat(self.rdir, "AB"), {})
+        g = rv.area_agreement(self.out)
+        self.assertEqual(g["n"], len(spots))
+        self.assertGreater(g["bias"], 0)                 # r=12 cells against r=10 traces
+        self.assertGreater(g["repeat_bias"], 0)
+
     def test_next_code_skips_saved_tiles(self):
         rv.build_queue(self.out, n_tiles=3, audit_fraction=0, seed=0, progress=False)
         first = rv.next_code(self.rdir)
@@ -153,6 +185,74 @@ class TestReview(unittest.TestCase):
 
 def tiling_int(v):
     return int(float(v or 0))
+
+
+@unittest.skipIf(skimage is None, "scikit-image is not installed")
+class TestOutlines(unittest.TestCase):
+    """Two touching cells (r=12) in one outline, and one cell whose outline spills into background."""
+    def setUp(self):
+        self.img = np.full((200, 300), 10, np.uint8)
+        self.yy, self.xx = np.mgrid[:200, :300]
+        self.cells = [(60, 60), (60, 82), (140, 200)]
+        for y, x in self.cells:
+            r2 = (self.yy - y) ** 2 + (self.xx - x) ** 2
+            self.img[r2 <= 144] = 180
+            self.img[r2 <= 16] = 240
+        self.lab = np.zeros(self.img.shape, np.uint32)
+        self.lab[self.disc(60, 60) | self.disc(60, 82)] = 1
+        self.lab[self.disc(140, 200)] = 2
+        self.lab[128:152, 200:280] = 2
+
+    def disc(self, y, x, r=12):
+        return (self.yy - y) ** 2 + (self.xx - x) ** 2 <= r * r
+
+    def model(self, points, is_cell):
+        """Stand-in for micro-SAM: the true cell nearest to the positive point."""
+        self.calls = getattr(self, "calls", []) + [(points, is_cell)]
+        y, x = min(self.cells, key=lambda c: (c[0] - points[0][0]) ** 2 + (c[1] - points[0][1]) ** 2)
+        return self.disc(y, x)
+
+    def test_redraw_separates_two_cells(self):
+        new, note = rv.redraw_object(self.img, self.lab, 60, 58, 24, self.model)
+        self.assertTrue(new and note == "more")                    # the second cell is still an object
+        self.assertEqual(list(self.calls[0][1]), [1, 0])  # and was given as "not this one"
+        new2, note = rv.redraw_object(self.img, self.lab, 60, 84, 24, self.model)
+        self.assertTrue(new2 and note == "")
+        self.assertEqual(len(np.unique(self.lab)) - 1, 3)
+        self.assertNotEqual(self.lab[60, 60], self.lab[60, 82])
+
+    def test_redraw_says_when_it_took_both_cells(self):
+        both = self.disc(60, 60) | self.disc(60, 82)
+        self.assertEqual(rv.redraw_object(self.img, self.lab, 60, 60, 24, lambda p, c: both)[1], "both")
+
+    def test_redraw_drops_background_and_adds_a_missed_cell(self):
+        new, note = rv.redraw_object(self.img, self.lab, 140, 200, 24, self.model)
+        self.assertEqual(note, "")
+        self.assertEqual(int((self.lab == new).sum()), int(self.disc(140, 200).sum()))
+        self.assertEqual(self.lab[140, 270], 0)
+        self.lab[:] = 0
+        self.assertTrue(rv.redraw_object(self.img, self.lab, 140, 200, 24, self.model)[0])
+
+    def test_redraw_refuses_what_is_not_a_cell(self):
+        before = self.lab.copy()
+        for mask in (None, np.zeros(self.img.shape, bool), np.ones(self.img.shape, bool)):
+            self.lab[:] = 0
+            self.assertEqual(rv.redraw_object(self.img, self.lab, 140, 200, 24, lambda p, c, m=mask: m), (0, ""))
+            self.assertFalse(self.lab.any())
+        self.lab[:] = before
+        self.assertEqual(rv.redraw_object(self.img, self.lab, 500, 500, 24, self.model), (0, ""))
+
+    def test_flags(self):
+        self.lab[self.disc(150, 60)] = 3
+        flags = rv.flag_cells(self.lab, self.img, np.where(self.lab == 1, 1, 0), 24)
+        self.assertEqual(flags[1], "large, two cells?")
+        self.assertIn(2, flags)
+        self.assertNotIn(3, flags)
+
+    def test_outline_mask(self):
+        a = np.linspace(0, 2 * np.pi, 200)
+        text = ";".join(f"{60 + 12 * np.sin(v):.2f} {60 + 12 * np.cos(v):.2f}" for v in a)
+        self.assertAlmostEqual(rv.outline_mask(text, self.img.shape).sum() / self.disc(60, 60).sum(), 1, delta=0.05)
 
 
 class TestEdits(unittest.TestCase):
