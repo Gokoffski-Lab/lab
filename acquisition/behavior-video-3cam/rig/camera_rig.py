@@ -96,6 +96,7 @@ class CameraRig:
         monitor: SyncMonitor,
         fps: float,
         host_clock_ns: Callable[[], int] | None = None,
+        frame_size: tuple[int, int] | None = None,
     ) -> None:
         if not cameras:
             raise ValueError("a rig needs at least one camera")
@@ -103,6 +104,7 @@ class CameraRig:
         self.monitor = monitor
         self._fps = fps
         self._host_clock_ns = host_clock_ns
+        self._frame_size = frame_size  # (width, height) the writers expect
         self._streaming: list[RigCamera] = []
         for cam in self._cameras:
             cam.controller.add_listener(monitor.on_frame)
@@ -130,7 +132,9 @@ class CameraRig:
             window_s=config.sync.window_s,
             lost_after_s=config.sync.lost_after_s,
         )
-        return cls(cams, monitor, fps=config.capture.fps)
+        return cls(
+            cams, monitor, fps=config.capture.fps, frame_size=(config.capture.width, config.capture.height)
+        )
 
     # -- accessors -----------------------------------------------------------
 
@@ -190,6 +194,14 @@ class CameraRig:
                 else:
                     failures.append(message)
             logger.info("preflight %s role=%s sync=%s", label, cam.role, info)
+
+            size = cam.camera.frame_size()
+            if self._frame_size is not None and size is not None and size != self._frame_size:
+                failures.append(
+                    f"Camera {label}: image is {size[0]}x{size[1]} but config.toml [capture] expects "
+                    f"{self._frame_size[0]}x{self._frame_size[1]}. Fix Width/Height in {cam.config.user_set} "
+                    "or the config"
+                )
 
         if shutil.which("ffmpeg") is None:
             failures.append("FFmpeg not found on PATH")

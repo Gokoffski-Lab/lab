@@ -54,6 +54,7 @@ class _ActiveView:
     queue: BoundedFrameQueue
     writer: WriterThread
     codec: str
+    preroll_frames: int  # frames written before the start keypress
 
 
 @dataclass
@@ -280,7 +281,7 @@ class RecordingSessionController:
                 preroll_frames=preroll,
             )
             writer.start()
-            views.append(_ActiveView(cam, queues[cam.view_name], writer, codec))
+            views.append(_ActiveView(cam, queues[cam.view_name], writer, codec, len(preroll)))
 
         self._active = _ActiveTrial(trial_number, wall_start, start_index, views)
         self._notify(self._sync_output.on_trial_start, trial_number, start_index, start_hw)
@@ -333,13 +334,16 @@ class RecordingSessionController:
         stats: list[CameraTrialStats] = []
         for av in active.views:
             frames = per_view[av.cam.view_name]
+            # Frames the writer queue dropped were delivered by the camera, so
+            # they are queue drops, not missed triggers: don't count them twice.
+            not_written = sum(1 for i in window if i not in frames)
             stats.append(
                 CameraTrialStats(
                     trial_number=trial_number,
                     view=av.cam.view_name,
                     serial=av.cam.config.serial,
                     n_frames=len(frames),
-                    missing_triggers=sum(1 for i in window if i not in frames),
+                    missing_triggers=max(0, not_written - av.queue.dropped_count),
                     queue_dropped=av.queue.dropped_count,
                     codec=av.codec,
                 )
@@ -349,7 +353,12 @@ class RecordingSessionController:
 
         complete = sum(1 for i in window if all(i in f for f in per_view.values()))
         dropped = sum(s.queue_dropped + s.missing_triggers for s in stats)
-        fps_samples = [s.n_frames / outcome.duration_s for s in stats if outcome.duration_s > 0]
+        # Pre-roll frames were captured before the trial clock started, so
+        # they are left out of the rate.
+        preroll = {av.cam.view_name: av.preroll_frames for av in active.views}
+        fps_samples = [
+            (s.n_frames - preroll[s.view]) / outcome.duration_s for s in stats if outcome.duration_s > 0
+        ]
         record = build_trial_record(
             outcome,
             active.wall_start,

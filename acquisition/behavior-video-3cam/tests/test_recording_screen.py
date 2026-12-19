@@ -104,3 +104,21 @@ def test_ctrl_delete_discards_last_trial(qapp, tmp_path):
         assert screen.trial_counter_label.text() == "Trial 0"
     finally:
         teardown(rig, clock)
+
+
+def test_trial_errors_are_shown_on_screen_and_stay(qapp, tmp_path):
+    screen, session, rig, clock = _make_screen(tmp_path)
+    try:
+        def boom():
+            raise RuntimeError("ffmpeg exited 1 writing top")
+
+        session.toggle_trial = boom
+        screen.keyPressEvent(_key_event(Qt.Key.Key_Space))
+        assert "RECORDING ERROR" in screen.message_label.text()
+        assert "ffmpeg exited 1" in screen.message_label.text()
+
+        session.tick = boom  # auto-stop that fails to finalize
+        screen._on_timer()
+        assert "RECORDING ERROR" in screen.message_label.text()
+    finally:
+        teardown(rig, clock)
