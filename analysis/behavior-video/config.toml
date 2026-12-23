@@ -23,6 +23,41 @@ pole_landmarks = ["pole_top", "pole_base", "fiducial"]
 # y(t) must regenerate for any labelled keypoint without re-labelling.
 primary_keypoint = "mid_back"
 
+[draft]
+# Vision-model label drafts for stage 4, via the Portkey gateway. A person
+# corrects every draft before training. The API key is never stored here: set
+# PORTKEY_API_KEY in the terminal.
+base_url = "https://api.portkey.ai/v1"
+# "@provider-slug/model" exactly as printed by `python -m pipeline draft --list-models`.
+model = "REPLACE_WITH_PORTKEY_MODEL"
+# Best first, ordered by side-view mouse accuracy in arXiv 2612.13460 (Table S1,
+# Mirror-mouse). That is mice, not rats on a pole: confirm on our own frames.
+model_preference = ["gemini-4-neon", "gemini-4-carbon", "gpt-6.2-astra", "gpt-6.2-sol", "claude-opus-5-5"]
+reasoning_effort = ""      # "" = provider default
+structured_output = true   # set false if the gateway rejects json_schema for this model
+max_output_tokens = 16384
+max_new_requests = 20      # spending guard per run; override with --limit
+max_side_px = 1024         # longest side sent to the model; points map back to full size
+coordinates = "auto"       # Gemini: 0..1000 grid; others: pixels
+target = "rat"
+instructions = """
+Side view of one rat on a vertical pole. The rat may face any direction and may be partly hidden behind the pole.
+Label only what is visible. Do not guess the position of a hidden body part.
+Do not confuse reflections, shadows or the experimenter's hands with the rat.
+"""
+# Keep false: the rat spirals behind the pole, and a guessed point would become training data.
+estimate_occluded = false
+report_confidence = true
+
+[draft.keypoint_definitions]
+# One per keypoints.scheme entry. Provisional wording: see QUESTIONS.md draft-keypoint-definitions.
+snout = "The tip of the rat's nose."
+mid_back = "The midpoint of the back along the spine, halfway between the shoulders and the hips."
+tail_base = "The point where the tail meets the body."
+pole_top = "The center of the top end of the pole."
+pole_base = "The center of the pole where it meets its base or the floor."
+fiducial = "The fixed reference marker attached to the apparatus."
+
 [superanimal_init]
 # Per-view SuperAnimal init, decided by zero-shot comparison, not assumption
 # (CLAUDE.md "Open decisions"). Placeholder until that comparison runs.

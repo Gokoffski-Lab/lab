@@ -8,6 +8,7 @@ dist/
 /cache/
 /derived/
 /archive/
+/dlc_project/
 *.parquet.tmp
 
 # Docker: local working folder and settings for compose.yaml

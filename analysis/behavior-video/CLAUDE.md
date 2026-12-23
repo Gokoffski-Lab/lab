@@ -170,6 +170,15 @@ Each stage: pure function of (inputs, config) → artifacts + provenance sidecar
 - Do not trim a SuperAnimal keypoint set down to a subset — fine-tuning to a
   reduced subset behaves unexpectedly. Use the full set or a custom scheme.
 
+- **Drafting helper (`draft`, `stages/draft.py`):** a vision model places first-pass points
+  through the Portkey gateway; a person corrects them in the Keypoint Draft editor.
+  - Not in `STAGE_REGISTRY`: it costs money, sends frames off the machine and needs manual
+    review, so `run` must never trigger it.
+  - The model sees pixels, the keypoint definitions and a neutral image ID, never a file name or `trial_uid`.
+  - `PORTKEY_API_KEY` comes from the environment only.
+  - Only human-reviewed frames are exported for training. Label the evaluation frames from
+    scratch, or the error in stage 6 partly measures agreement with the drafting model.
+
 ### 5 · `train`
 - SuperAnimal initialisation. **Subjects are rats:** SuperAnimal-Quadruped is the
   expected init for lateral views. SuperAnimal-TopViewMouse is mouse-trained —
@@ -223,7 +232,8 @@ path · keypoint scheme (incl. pole landmarks) · `primary_keypoint` · SuperAni
 init per view · QC thresholds (dropped-frame rate, duration range, fps deviation)
 · pole length mm · likelihood cutoff · `max_gap_frames` · smoothing method and
 window · descent rule name + parameters · evaluation error gate · analysis fps
-(if downsampling) · batch size for inference · calibration epoch table
+(if downsampling) · batch size for inference · calibration epoch table ·
+label drafting (`[draft]`: gateway URL, model, spending guard, keypoint definitions)
 
 ## Out of scope — do not build
 
@@ -239,6 +249,7 @@ window · descent rule name + parameters · evaluation error gate · analysis fp
 python -m pipeline manifest        # stage 0
 python -m pipeline qc              # stage 1
 python -m pipeline extract         # stage 3
+python -m pipeline draft           # stage 4 helper: vision-model label drafts (--list-models, --limit N)
 python -m pipeline train           # stage 5
 python -m pipeline evaluate        # stage 6
 python -m pipeline infer           # stage 7, resumable batch

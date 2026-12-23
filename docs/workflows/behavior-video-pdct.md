@@ -41,6 +41,35 @@ docker compose run --rm pipeline status
 ```
 The acquisition GUI is not containerized: it needs direct access to the GigE cameras and a display.
 
+## Draft labels with a vision model
+A vision model places the first points on each extracted frame, and you correct them in
+[Keypoint Draft](https://github.com/gen21kawa/keypoint-draft) before DeepLabCut training. Requests go
+through the Portkey gateway.
+
+!!! warning "Frames leave the lab"
+    The images go to Portkey and the model provider. Check that the account is approved for
+    unpublished lab data first. File names and animal IDs are not sent, so also check that
+    nothing identifying is visible in the picture, such as a cage card.
+
+Needs `derived/frames_manifest.csv` from frame extraction (stage 3, not built yet). From
+`analysis/behavior-video`, in the analysis environment:
+
+1. Install: `pip install -r requirements-draft.txt` (Python 3.11-3.13).
+2. Set the key for this terminal only. Never put it in `config.toml`.
+   ```bash
+   read -rs PORTKEY_API_KEY && export PORTKEY_API_KEY
+   ```
+3. Run `python -m pipeline draft --list-models` and copy a recommended ID into `model` under `[draft]` in
+   `config.toml`. Check the keypoint definitions there too.
+4. Run `python -m pipeline draft --limit 5`, then check those frames before doing more. Finished frames
+   are cached, so a rerun only pays for new ones. `python -m pipeline --dry-run draft` sends nothing.
+5. Run `keypoint-draft`, click **Open folder** and choose `derived/label_review/frames`. Fix the points and
+   press **A** to accept each frame. Don't use **Run model** in the app: it bypasses Portkey.
+6. Export **Reviewed frames only** as **DeepLabCut**, and set `dlc_project_path` to the exported folder.
+   Its `frame-map.csv` links every label to its trial and frame.
+
+Label the frames used for evaluation by hand, without drafts.
+
 ## Steps
 !!! note "TODO"
     Write the operator steps: session setup screen → start trial (keypress) → exclusion flags (fall / freeze / no descent) → review → where files land on CRSP.

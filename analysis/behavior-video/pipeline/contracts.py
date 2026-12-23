@@ -83,6 +83,20 @@ class FrameManifestRow:
 
 
 @dataclass(frozen=True)
+class DraftIndexRow:
+    """Stage 4 helper (draft_labels) output: draft_index.parquet, one row per
+    frame a vision model has drafted. Traces a label back to trial and model."""
+
+    trial_uid: str
+    frame_index: int
+    review_image: str
+    model: str
+    returned_model: str
+    status: str  # "ok" | "invalid_points" | "invalid_response"
+    cache_key: str
+
+
+@dataclass(frozen=True)
 class TrainingLog:
     """Stage 5 (train, B7 scaffold) output: training_log.json."""
 
