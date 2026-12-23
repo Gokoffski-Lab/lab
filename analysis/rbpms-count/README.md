@@ -259,6 +259,22 @@ Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:
 - A whole-retina label image for viewing: `python scripts/review.py stitch output-microsam/<run> <retina> <image>`
   (large: about 4 bytes per pixel; run it on HPC3).
 
+### Tracking which retinas are done
+
+Each run's `RUN.md` says where that run stands, and `python scripts/run_card.py output-microsam/* --index RUNS.md`
+puts all runs in one table. To see where every **retina** stands across runs, update the tracking log:
+
+```bash
+python scripts/rbpms.py log --runs output-microsam            # or the runs folder on CRSP
+```
+
+It writes `tracking/STATUS.md` and `tracking/status.csv` (see "Tracking which animals are done" below for the animal
+list and `RBPMS_TRACKING`). A retina with a micro-SAM run gets its stage from that run: counting, counted (review not
+queued or not started), reviewing (tiles reviewed of tiles queued), reviewed (run `review.py count`), done. When a
+retina is in several runs, the run with the most reviewed tiles is shown. Without `--runs` the log reads `output/`,
+`output-microsam/` and the folders in the environment variable `RBPMS_MICROSAM_RUNS`. Retinas without a micro-SAM run
+keep the Fiji pipeline's stages. Like the runs themselves, the tracking folder never goes to GitHub.
+
 ## 5. Fine-tune micro-SAM on the corrections
 
 Needs reviewed fields from at least two retinas, one of them never shown to the model. `<training>` is a folder of your
