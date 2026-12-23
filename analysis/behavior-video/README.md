@@ -25,6 +25,7 @@ cd analysis/behavior-video
 pip install -e ../../shared/python
 pip install -r requirements.txt
 ```
+Label drafting also needs `pip install -r requirements-draft.txt` (Python 3.11-3.13).
 DeepLabCut and torch are not in `requirements.txt`. On the RTX 5070 Ti install torch from the `cu128` index
 (see `CLAUDE.md`, "Hardware and environment").
 

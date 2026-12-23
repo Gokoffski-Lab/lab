@@ -62,6 +62,27 @@ class CalibrationEpoch:
 
 
 @dataclass(frozen=True)
+class DraftConfig:
+    """Vision-model label drafting (stage 4 helper). The API key is not here:
+    it comes from the PORTKEY_API_KEY environment variable only."""
+
+    base_url: str
+    model: str
+    model_preference: tuple[str, ...]
+    reasoning_effort: str  # "" = provider default
+    structured_output: bool
+    max_output_tokens: int
+    max_new_requests: int
+    max_side_px: int
+    coordinates: str  # "auto" | "pixels" | "normalized_1000"
+    target: str
+    instructions: str
+    estimate_occluded: bool
+    report_confidence: bool
+    keypoint_definitions: dict[str, str]
+
+
+@dataclass(frozen=True)
 class AnalysisConfig:
     paths: PathsConfig
     views: tuple[str, ...]
@@ -74,12 +95,27 @@ class AnalysisConfig:
     analysis_fps: int
     inference_batch_size: int
     calibration_epochs: tuple[CalibrationEpoch, ...]
+    draft: DraftConfig | None = None  # optional: only the draft command needs it
 
 
 _REQUIRED_TOP_LEVEL = (
     "paths", "views", "keypoints", "superanimal_init", "qc", "pole",
     "kinematics", "evaluation", "analysis", "inference", "calibration_epochs",
 )
+
+
+def _load_draft(path: Path, raw: dict) -> DraftConfig | None:
+    if "draft" not in raw:
+        return None
+    try:
+        draft = DraftConfig(**{**raw["draft"], "model_preference": tuple(raw["draft"]["model_preference"])})
+    except (KeyError, TypeError) as exc:
+        raise ConfigError(f"{path}: [draft] is incomplete or has an unknown key: {exc}") from exc
+    if set(draft.keypoint_definitions) != set(raw["keypoints"]["scheme"]):
+        raise ConfigError(f"{path}: draft.keypoint_definitions must define exactly keypoints.scheme")
+    if draft.coordinates not in ("auto", "pixels", "normalized_1000"):
+        raise ConfigError(f"{path}: draft.coordinates {draft.coordinates!r} is not supported")
+    return draft
 
 
 def load_config(path: str | Path) -> AnalysisConfig:
@@ -119,4 +155,5 @@ def load_config(path: str | Path) -> AnalysisConfig:
         calibration_epochs=tuple(
             CalibrationEpoch(**epoch) for epoch in raw["calibration_epochs"]
         ),
+        draft=_load_draft(path, raw),
     )
