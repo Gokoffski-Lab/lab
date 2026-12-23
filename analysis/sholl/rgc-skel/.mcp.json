@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "fiji-mcp": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/absolute/path/to/fiji-mcp",
+        "fiji-mcp"
+      ],
+      "env": {}
+    }
+  }
+}

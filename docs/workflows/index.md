@@ -13,6 +13,7 @@ One page per assay or pipeline, all written from the [template](_template.md).
 | [Optic nerve axon density (axq)](axon-density.md) | `analysis/axq/` | outline |
 | [Clover flatmount reconstruction](clover-warp.md) | `analysis/clover-warp/` | outline |
 | [Sholl analysis (SNT)](sholl-snt.md) | `analysis/sholl/` | outline, code pending |
+| [RGC skeletons, automatic (rgc-skel)](sholl-rgc-skel.md) | `analysis/sholl/rgc-skel/`, `analysis/hpc3/rgc-skel/` | in development |
 | [Imaris](imaris.md) | `analysis/imaris/` | stub |
 | [OptoDrum](optodrum.md) | (vendor software) | stub |
 

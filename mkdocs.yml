@@ -43,6 +43,7 @@ nav:
       - Optic nerve axon density (axq): workflows/axon-density.md
       - Clover flatmount reconstruction: workflows/clover-warp.md
       - Sholl analysis (SNT): workflows/sholl-snt.md
+      - RGC skeletons, automatic (rgc-skel): workflows/sholl-rgc-skel.md
       - Imaris: workflows/imaris.md
       - OptoDrum: workflows/optodrum.md
       - New workflow template: workflows/_template.md

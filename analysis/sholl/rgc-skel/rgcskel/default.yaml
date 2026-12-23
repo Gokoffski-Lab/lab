@@ -1,0 +1,97 @@
+# rgc-skel default configuration
+# All distances are in micrometres unless a key says "voxels".
+
+# Voxel size in micrometres, given as (x, y, z). Overridden by the TIFF/IMS metadata
+# only if `voxel_size_from_file: true` and the file carries it.
+voxel_size_um: [0.2, 0.2, 0.5]
+voxel_size_from_file: false
+
+input:
+  channel: null            # channel index for multi-channel stacks (C axis), null = single channel
+  # Optional probability map (e.g. ilastik / nnU-Net export), same shape as the image.
+  # If set, foreground is thresholded on this map instead of the raw intensity.
+  probability_suffix: "_probmap"   # looks for <image stem><suffix>.tif next to the image
+  soma_labels_suffix: "_somas"     # Cellpose 3D label image: <image stem><suffix>.tif
+
+foreground:
+  method: noise            # noise | otsu | value | probability
+  noise_k: 4.0             # `noise`: threshold = background median + k * robust SD (MAD)
+  value: null              # threshold for `value` (raw intensity) or `probability` (0-1)
+  smooth_sigma_um: 0.3     # Gaussian smoothing before thresholding (0 = off)
+  background_sigma_um: 0   # subtract a large Gaussian (background flattening), 0 = off
+  closing_um: 0            # binary closing radius to bridge tiny gaps, 0 = off
+  min_component_voxels: 200
+  keep_only_soma_components: true   # drop foreground islands that touch no soma
+
+somata:
+  select: all              # "all" or a list of Cellpose label IDs to measure, e.g. [3, 7]
+  # Every soma inside a connected arbor cluster competes in E-Cut, even if not selected,
+  # so neighbours do not donate their dendrites to the selected cell.
+  min_volume_um3: 100      # ignore Cellpose labels smaller than this
+  max_snap_um: 6           # soma centroid must lie this close to the skeleton, else flagged
+
+skeleton:                  # kimimaro / TEASAR parameters (physical units = micrometres)
+  scale: 1.5
+  const: 1.0              # 1 = best Sholl on synthetic data; 3 = closer cable length, lower recall
+  pdrf_scale: 100000
+  pdrf_exponent: 4
+  # kimimaro's own soma mode is OFF (huge thresholds): it assumes one soma per object and
+  # draws long false edges when several somata share an arbor cluster. Somata come from
+  # Cellpose instead: skeleton vertices inside each soma label are merged into one soma node.
+  soma_detection_threshold: 1.0e+6
+  soma_acceptance_threshold: 1.0e+6
+  soma_invalidation_scale: 1.0
+  soma_invalidation_const: 0.0
+  dust_threshold: 200      # voxels
+  fix_branching: true
+  join_gap_um: 0           # join skeleton fragments closer than this (0 = off)
+
+assign:                    # E-Cut (enhanced G-Cut)
+  gof_region: retina       # GOF prior, see `gof_source`
+  gof_source: mouse        # mouse -> mouse-only NeuroMorpho fit; all -> all-species fit
+  fix_cost_formula: true   # add angle + radius costs (upstream code multiplies them)
+  gof_weight: 1.0
+  angle_weight: 4.0
+  radius_weight: 2.0
+  anchor_dist_um: 20
+  avg_branch_len_um: 50
+  soma_radius_um: 10
+  adjacency_um: [2.0, 5.0] # close-but-unconnected node pairs considered as possible links
+  bridge_gaps: true        # keep pieces E-Cut joined across a contact pair (short straight bridge)
+  baseline: false          # true = skip E-Cut, give each node to the soma nearest along the skeleton
+
+measure:
+  prune_twigs_um: 5.0      # remove terminal twigs shorter than this (noise spurs)
+  sholl_step_um: 5
+  sholl_max_um: 300
+  sholl_geodesic: false    # false = classic Euclidean shells around the soma
+
+output:
+  write_foreground: true
+  write_qc_png: true
+
+field:                     # whole-field mode: rgcskel convert / somata / tasks / run-task / collect
+  channel: 2               # Imaris channel to convert and trace (RFP = 2)
+  level: 1                 # Imaris resolution level (level 1 halves XY only on our stitched files)
+  z_bin: 1                 # average this many z planes on conversion (2 = near-isotropic, untested)
+  chunks: [32, 256, 256]   # Zarr chunk shape, voxels (z, y, x)
+  trim_frac: 0.9           # planes dimmer than this x median plane mean are padding (excluded)
+  tile_um: 200             # soma detection tile size (XY); memory grows with its square
+  halo_um: 25              # tile overlap; must exceed a soma radius + soma.grow_xy_um
+  box_radius_um: 150       # each task's box: soma +- this in XY (largest dendritic field radius)
+  min_soma_um3: 0          # skip somata smaller than this when making tasks
+  soma:                    # classical detector (rgcskel/somadetect.py); tuned on one crop
+    sigma_um: 0.6
+    open_um: 2.5           # box opening half-width: wider than dendrites, smaller than somata
+    thr_k_mad: 8           # threshold = opened-image background + k robust SD (crop01: 99.1 + 8 x 0.36)
+    thr: null              # fixed threshold instead (opened-image intensity)
+    min_contrast_k_mad: 15 # drop blobs whose mean is < background + k robust SD (dim bumps)
+    min_um3: 150
+    max_um3: 6000
+    split_min_dist_um: 8   # watershed seeds at least this far apart
+    ghost_overlap: 0.5     # two blobs overlapping this much in XY (of the smaller footprint): drop the dimmer
+    grow: true             # grow labels into their glow / axial ringing (removes soma "hairballs")
+    grow_xy_um: 4
+    grow_z_um: 10
+    grow_frac: 0.15
+    grow_sigma_um: 0.8
