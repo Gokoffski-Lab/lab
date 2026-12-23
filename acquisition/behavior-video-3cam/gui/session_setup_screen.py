@@ -120,6 +120,15 @@ class SessionSetupScreen(QWidget):
     def _show_critical(self, title: str, text: str) -> None:
         QMessageBox.critical(self, title, text)
 
+    def start_failed(self, text: str) -> None:
+        """The session could not start after preflight: say why and unlock."""
+        self._locked = False
+        self.animal_id_edit.setEnabled(True)
+        self.project_combo.setEnabled(True)
+        self.initials_combo.setEnabled(True)
+        self.start_button.setEnabled(True)
+        self._show_critical("Session did not start", text)
+
     def _lock(self) -> None:
         self._locked = True
         self.animal_id_edit.setEnabled(False)

@@ -181,3 +181,15 @@ def test_rig_restart_streams_again(tmp_path):
         assert wait_until(lambda: rig.sync_status().state is SyncState.OK)
     finally:
         teardown(rig, clock)
+
+
+def test_preflight_fails_when_a_camera_image_size_differs_from_config(tmp_path):
+    rig, clock = make_mock_rig(make_config(tmp_path))
+    left = next(c for c in rig.cameras if c.view_name == "left")
+    left.camera._height = 24  # e.g. UserSet1 saved with a different ROI
+    try:
+        result = rig.preflight(tmp_path, min_free_gb=0, require_trigger_verified=True)
+        assert not result.passed
+        assert any("left" in f and "16x24" in f for f in result.failures), result.failures
+    finally:
+        teardown(rig, clock)

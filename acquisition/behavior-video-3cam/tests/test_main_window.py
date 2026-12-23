@@ -87,3 +87,53 @@ def test_shipped_config_builds_in_mock_mode(qapp):
 def test_cli_flags():
     args = parse_args(["--mock"])
     assert args.mock is True
+
+
+def test_end_session_without_trials_leaves_no_way_to_record(qapp, tmp_path):
+    window = build_window(make_config(tmp_path), mock=True, probe_encoders=False)
+    try:
+        _start_session(window)
+        screen = window.recording_screen
+        window.end_session()
+        assert not window.session_controller.rig.is_streaming
+        assert not screen.isEnabled()
+        assert not screen._timer.isActive()
+        assert not window.end_button.isEnabled()
+        assert "no trials" in screen.message_label.text()
+    finally:
+        window.close()
+
+
+def test_rig_start_failure_is_reported_and_writes_nothing(qapp, tmp_path):
+    window = build_window(make_config(tmp_path), mock=True, probe_encoders=False)
+
+    def boom():
+        raise RuntimeError("left camera failed to start grabbing")
+
+    window._rig.start = boom
+    try:
+        setup = _start_session(window)
+        assert setup.criticals and setup.criticals[-1][0] == "Session did not start"
+        assert "left camera failed" in setup.criticals[-1][1]
+        assert not setup.is_locked
+        assert window.session_controller is None
+        assert not (tmp_path / "amblyopia-ferret").exists()
+    finally:
+        window.close()
+
+
+def test_close_releases_cameras_even_if_the_open_trial_fails(qapp, tmp_path):
+    window = build_window(make_config(tmp_path), mock=True, probe_encoders=False)
+    _start_session(window)
+    controller = window.session_controller
+    rig = controller.rig
+    assert wait_until(lambda: all(c.controller.frames_received > 5 for c in rig.cameras))
+    controller.toggle_trial()
+
+    def boom():
+        raise RuntimeError("writer failed")
+
+    controller.toggle_trial = boom
+    window.close()
+    assert not rig.is_streaming
+    assert not any(c.camera.is_streaming for c in rig.cameras)

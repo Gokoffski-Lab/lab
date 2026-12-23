@@ -167,6 +167,9 @@ class MockCamera(CameraBackend):
     def sync_info(self) -> SyncInfo | None:
         return self._sync_info
 
+    def frame_size(self) -> tuple[int, int] | None:
+        return (self._width, self._height)
+
     def start_streaming(self, on_frame: FrameCallback) -> None:
         if self._is_streaming:
             return

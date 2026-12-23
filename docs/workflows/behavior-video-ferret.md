@@ -19,13 +19,14 @@ Animal and session metadata are attached when the files are written.
 ## Steps
 1. From `acquisition/behavior-video-3cam/`, run `python -m app` (or `python -m app --mock` to practise with no cameras).
 2. **Session setup:** enter the animal ID (letters/digits, e.g. `F012`), pick the project and your initials, then **Start Session**.
-   Preflight checks every camera: detected, UserSet1 loaded, trigger settings that match its role, FFmpeg present, enough disk.
+   Preflight checks every camera: detected, UserSet1 loaded, trigger settings that match its role, image size that matches `[capture]` width × height, FFmpeg present, enough disk. If a camera then fails to start, an error appears and nothing is written.
    If any check fails, nothing starts and the message says which camera and what's wrong.
 3. **Recording:** check that the screen shows **Sync: OK** and three live previews.
    - **Space** starts and stops a trial. The 2 s pre-roll is included automatically.
    - Reason-code keys (on screen) flag the current trial, or the last one if none is recording. Press a key again to clear its flag.
    - **Ctrl+Delete** discards the last trial: all three videos, their sidecars and the sync table.
-4. **End Session** stops the cameras and opens the review table, where you can edit flags and notes.
+4. **End Session** stops the cameras and opens the review table, where you can edit flags and notes. With no trials recorded, the recording screen is locked instead; close the window.
+   If a trial fails to save (for example an encoder error), a red **RECORDING ERROR** stays on the recording screen for the rest of the session.
 
 ## Outputs
 | File | Where | Naming |
@@ -52,5 +53,7 @@ labnaming has no view field yet (see the subproject's `QUESTIONS.md`).
 | Preflight: "slave camera must wait for a trigger" | On the slave set TriggerSelector=FrameStart, TriggerMode=On, TriggerSource=the input line, then save UserSet1 |
 | Preflight: "trigger settings unreadable" | Old firmware or a non-Basler camera. Set `require_trigger_verified = false` in `[sync]` to downgrade this to a warning |
 | Sync DEGRADED with missing triggers on one camera | Check that camera's trigger cable and its exposure time (it must be shorter than the frame period) |
-| `queue_dropped` > 0 | The encoder can't keep up. Try `codec = "libx264"` on one camera, or lower `fps` |
+| `queue_dropped` > 0 | The encoder can't keep up. Try `codec = "libx264"` on one camera, or lower `fps`. These frames are not also counted in `missing_triggers` |
+| Preflight: "image is WxH but config.toml [capture] expects …" | Set Width/Height in pylon Viewer and save UserSet1, or change `[capture]` width/height to match |
+| Red "RECORDING ERROR" on the recording screen | A video failed to write; check that trial's files and `acquisition.log`. If it names `h264_qsv`, set `codec = "libx264"` for that camera |
 | "Trial limit for this session reached" | 99 trials per session (two-digit `run-NN`). Start a new session |

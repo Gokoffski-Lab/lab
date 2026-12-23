@@ -91,9 +91,22 @@ class MainWindow(QMainWindow):
 
     def _on_session_started(self, result: SessionSetupResult) -> None:
         cfg = self._config
-        session_dir = create_session_directory(
-            Path(cfg.storage.session_root), result.project_name, result.animal_id, result.date
-        )
+        # Start the rig before anything is written, so a camera that fails
+        # here leaves no empty session folder behind.
+        try:
+            self._rig.start()
+        except Exception as exc:  # noqa: BLE001 -- shown to the operator
+            logger.exception("rig failed to start")
+            self.setup_screen.start_failed(f"A camera failed to start: {exc}")
+            return
+        try:
+            session_dir = create_session_directory(
+                Path(cfg.storage.session_root), result.project_name, result.animal_id, result.date
+            )
+        except OSError as exc:
+            self._rig.stop()
+            self.setup_screen.start_failed(str(exc))
+            return
         self._attach_session_log(session_dir)
 
         codecs = resolve_codecs(cfg, probe=self._probe_encoders)
@@ -116,7 +129,6 @@ class MainWindow(QMainWindow):
         )
         meta.write_json(session_dir / "session_metadata.json")
 
-        self._rig.start()
         state_machine = TrialStateMachine(
             config=cfg.trial_timing, stop_condition=self._paradigm.default_stop_condition(), clock=time.monotonic
         )
@@ -155,21 +167,31 @@ class MainWindow(QMainWindow):
             self.recording_screen.message_label.setText("Stop the current trial before ending the session.")
             return
         self._rig.stop()
+        self.end_button.setEnabled(False)
         if (controller.session_dir / "trials.csv").exists():
+            self.recording_screen.shutdown("Session ended.")
             self.review_screen = ReviewScreen(
                 ReviewSessionController(controller.session_dir), self._paradigm.reason_codes
             )
             self.stack.addWidget(self.review_screen)
             self.stack.setCurrentWidget(self.review_screen)
+        else:
+            # Nothing to review; stay on this page but make it inert so no
+            # trial can start on the stopped rig.
+            self.recording_screen.shutdown("Session ended with no trials. Close the window.")
         self._detach_session_log()
 
     def closeEvent(self, event) -> None:  # noqa: N802 -- Qt override
         controller = self.session_controller
-        if controller is not None and controller.phase is TrialPhase.RECORDING:
-            controller.toggle_trial()  # finalize the open trial rather than lose it
-        self._rig.stop()
-        self._detach_session_log()
-        super().closeEvent(event)
+        try:
+            if controller is not None and controller.phase is TrialPhase.RECORDING:
+                controller.toggle_trial()  # finalize the open trial rather than lose it
+        except Exception:  # noqa: BLE001 -- still release the cameras below
+            logger.exception("could not finalize the open trial on close")
+        finally:
+            self._rig.stop()
+            self._detach_session_log()
+            super().closeEvent(event)
 
     # -- per-session log file (CLAUDE.md "Conventions") ----------------------
 

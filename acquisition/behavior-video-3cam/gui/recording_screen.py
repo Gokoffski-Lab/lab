@@ -12,6 +12,8 @@ into a keypress handler (invariant 8).
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -21,7 +23,10 @@ from capture.recording_session import RecordingSessionController
 from capture.trial_state_machine import TrialPhase, TrialToggleAction
 from paradigms.paradigm import ReasonCode
 
+logger = logging.getLogger(__name__)
+
 _LARGE_FONT = "font-size: 24pt; font-weight: bold;"
+_ERROR_STYLE = "color: #c00; font-size: 16pt; font-weight: bold;"
 _CHIP_INACTIVE = "padding: 4px 10px; border: 1px solid gray; border-radius: 4px;"
 _PREVIEW_MIN_W, _PREVIEW_MIN_H = 320, 180  # layout minimum only; frames are scaled to fit
 _CHIP_ACTIVE = "padding: 4px 10px; border: 2px solid #c00; border-radius: 4px; background-color: #fdd; font-weight: bold;"
@@ -105,6 +110,7 @@ class RecordingScreen(QWidget):
 
         self._refresh()
 
+        self._error_text = ""
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_timer)
         self._timer.start(max(1, int(1000 / preview_fps)))
@@ -123,14 +129,33 @@ class RecordingScreen(QWidget):
             return
         super().keyPressEvent(event)
 
+    def shutdown(self, message: str) -> None:
+        """Called once the rig has stopped: no more trials, keys or ticks."""
+        self._timer.stop()
+        self.start_stop_button.setEnabled(False)
+        self.setEnabled(False)
+        self.message_label.setText(message)
+
+    def _show_error(self, exc: Exception) -> None:
+        logger.error("trial error: %s", exc)
+        self.message_label.setStyleSheet(_ERROR_STYLE)
+        # Sticky for the rest of the session: later keypresses don't clear it.
+        self._error_text = f"RECORDING ERROR, check this trial's videos: {exc}"
+        self.message_label.setText(self._error_text)
+
     def _toggle_trial(self) -> None:
-        action = self._controller.toggle_trial()
+        try:
+            action = self._controller.toggle_trial()
+        except Exception as exc:  # noqa: BLE001 -- show it; never swallow silently
+            self._show_error(exc)
+            self._refresh()
+            return
         if action is TrialToggleAction.REFUSED_MAX_TRIALS:
             self.message_label.setText("Trial limit for this session reached; start a new session.")
         elif action is TrialToggleAction.SWALLOWED_MIN_DURATION:
             self.message_label.setText("Too soon to stop: minimum trial duration not reached.")
         else:
-            self.message_label.setText("")
+            self.message_label.setText(self._error_text)
         self._refresh()
 
     def _discard_last(self) -> None:
@@ -138,7 +163,10 @@ class RecordingScreen(QWidget):
         self._refresh()
 
     def _on_timer(self) -> None:
-        self._controller.tick()
+        try:
+            self._controller.tick()
+        except Exception as exc:  # noqa: BLE001 -- auto-stop failed to finalize
+            self._show_error(exc)
         self._refresh()
         self._refresh_preview()
 

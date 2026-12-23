@@ -86,6 +86,11 @@ class CameraBackend(ABC):
         backend can't report them. Read-only; call after ``load_user_set``."""
         return None
 
+    def frame_size(self) -> tuple[int, int] | None:
+        """(width, height) of the frames this camera will deliver, or None if
+        this backend can't report it. Read-only; call after ``load_user_set``."""
+        return None
+
     @property
     @abstractmethod
     def serial(self) -> str:
