@@ -77,6 +77,10 @@ AGREE_AREA_COLUMNS = ["code", "round", "reviewer", "y", "x", "hand_um2", "outlin
                       "difference_um2", "ratio", "iou", "origin"]
 REPEAT_CELLS = 30        # cells traced a second time, to measure how much hand tracing itself varies
 MATCH_IOU = 0.5
+SKIP_COLUMNS = ["code", "image", "reviewer", "skipped_at", "why"]
+QUICK_SECONDS_PER_CELL = 0.1     # `status`: a save quicker than this per automatic cell was probably not checked
+QUICK_MIN_CELLS = 50
+LOW_DENSITY = 0.25               # `status`: an image under this share of the run's median density
 
 
 def _now() -> str:
@@ -495,9 +499,43 @@ def reviewed_codes(rdir) -> set[str]:
     return {r["code"] for r in tiling.read_csv_rows(rdir / "log.csv") + tiling.read_csv_rows(rdir / "fiji_log.csv")}
 
 
+def read_skips(rdir) -> dict[str, dict]:
+    """Tiles taken out of the round (`review/skip.csv`), by code."""
+    return {r["code"]: r for r in tiling.read_csv_rows(Path(rdir) / "skip.csv")}
+
+
+def skip_tiles(run, codes: Iterable[str] = (), images: Iterable[str] = (), why: str = "",
+               reviewer: str = "", undo: bool = False) -> list[str]:
+    """Take queued tiles out of the round, or put them back (`undo`). A skipped tile is not offered for review
+    (napari, Fiji), not counted (`count`) and not used for training (`finetune.py`), even when it was saved.
+    `images` (part of the image name) takes every queued tile of those images. Returns the codes changed."""
+    rdir = review_dir(run)
+    queue = read_queue(rdir)
+    known = {q["code"] for q in queue}
+    unknown = [c for c in codes if c not in known]
+    if unknown:
+        raise ValueError(f"not in the queue: {', '.join(unknown)}")
+    pick = set(codes) | {q["code"] for q in queue for i in images if i.lower() in q["image"].lower()}
+    if images and not pick - set(codes):
+        raise ValueError(f"no queued tile of {', '.join(images)}")
+    skips = read_skips(rdir)
+    if undo:
+        changed = sorted(pick & set(skips))
+        for c in changed:
+            del skips[c]
+    else:
+        changed = sorted(pick - set(skips))
+        image = {q["code"]: q["image"] for q in queue}
+        for c in changed:                    # no commas: review_fiji.groovy reads csv naively
+            skips[c] = dict(code=c, image=image[c], reviewer=reviewer.replace(",", ";"), skipped_at=_now(),
+                            why=why.replace(",", ";").replace("\n", " ").strip())
+    tiling.write_csv_rows(rdir / "skip.csv", SKIP_COLUMNS, sorted(skips.values(), key=lambda r: r["code"]))
+    return changed
+
+
 def next_code(rdir, after: str | None = None) -> str | None:
-    """The first queued tile not yet saved (in queue order, after `after` when given)."""
-    done = reviewed_codes(rdir)
+    """The first queued tile not yet saved or skipped (in queue order, after `after` when given)."""
+    done = reviewed_codes(rdir) | set(read_skips(rdir))
     codes = [q["code"] for q in read_queue(rdir)]
     if after in codes:
         codes = codes[codes.index(after) + 1:] + codes[: codes.index(after)]
@@ -948,8 +986,11 @@ def count_reviewed(run) -> list[dict]:
     rdir = review_dir(run)
     log = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "log.csv"), ("code",))}
     fiji = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "fiji_log.csv"), ("code",))}
+    skipped = read_skips(rdir)
     out = []
     for q in read_queue(rdir):
+        if q["code"] in skipped:
+            continue
         nap = q["code"] in log and (rdir / "corrected" / f"{q['code']}.tif").exists()
         fj = q["code"] in fiji and (rdir / "points" / f"{q['code']}.csv").exists()
         if fj and (not nap or fiji[q["code"]].get("saved_at", "") >= log[q["code"]].get("saved_at", "")):
@@ -1020,7 +1061,7 @@ def merge_reviews(run, sources) -> dict:
     Returns how many tiles and traces came in."""
     rdir = review_dir(run)
     queue = {q["code"]: q for q in read_queue(rdir)}
-    got = dict(tiles=0, older_skipped=0, traces=0)
+    got = dict(tiles=0, older_skipped=0, traces=0, skips=0)
     for src in sources:
         src = Path(src).expanduser().resolve()
         if (src / "review" / "queue.csv").exists():
@@ -1056,6 +1097,12 @@ def merge_reviews(run, sources) -> dict:
                 got["tiles"] += 1
             # the newest line of a code must come last (`last_by`), so keep the log in time order
             tiling.write_csv_rows(rdir / log_name, columns, sorted(here + new, key=lambda r: r.get("saved_at", "")))
+        skips, theirs = read_skips(rdir), read_skips(src)
+        new_skips = {c: r for c, r in theirs.items() if c in queue and c not in skips}
+        if new_skips:                        # a skip made on a copy comes back; an undo there does not
+            got["skips"] += len(new_skips)
+            tiling.write_csv_rows(rdir / "skip.csv", SKIP_COLUMNS,
+                                  sorted({**skips, **new_skips}.values(), key=lambda r: r["code"]))
         checks = {_check_key(r): r for r in read_checks(rdir)}
         for r in read_checks(src):
             k = _check_key(r)
@@ -1256,6 +1303,133 @@ def stitch_retina(run, sample: str, image: str, path=None) -> Path:
     return path
 
 
+# ---------------------------------------------------------------- where a review stands
+def review_status(run, training=None) -> dict:
+    """What is queued, reviewed, skipped and still open in one run, by round and by image, and what to look
+    at before the reviews are used: saves too quick for the tile, objects left undecided, a log line without
+    its file, images counted far below the rest of the run (staining or channel), and with `training`
+    (a `finetune.py` folder) reviewed tiles not triaged yet and odd outlines without a decision."""
+    rdir = review_dir(run)
+    queue, skips = read_queue(rdir), read_skips(rdir)
+    nap = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "log.csv"), ("code",))}
+    fiji = {r["code"]: r for r in tiling.last_by(tiling.read_csv_rows(rdir / "fiji_log.csv"), ("code",))}
+    saved, warnings = {}, []
+    for q in queue:
+        c = q["code"]
+        lg = max((r for r in (nap.get(c), fiji.get(c)) if r), key=lambda r: r.get("saved_at", ""), default=None)
+        if not lg:
+            continue
+        tool = "napari" if lg is nap.get(c) else "fiji"
+        f = rdir / ("corrected" if tool == "napari" else "points") / f"{c}.{'tif' if tool == 'napari' else 'csv'}"
+        if not f.exists():
+            warnings.append(f"{c}: logged as saved but {f.relative_to(rdir)} is missing")
+            continue
+        saved[c] = dict(lg, tool=tool)
+        if c in skips:
+            continue
+        auto = tiling._as_int(lg.get("auto_cells"))
+        mins = tiling._as_float(lg.get("minutes"))
+        secs = (None if mins is None else mins * 60) if tool == "napari" else tiling._as_float(lg.get("seconds"))
+        if tiling._as_int(lg.get("undecided")):
+            warnings.append(f"{c}: {lg['undecided']} objects left undecided. Open it again (--code {c}) or skip it")
+        if secs is not None and auto >= QUICK_MIN_CELLS and secs < QUICK_SECONDS_PER_CELL * auto:
+            warnings.append(f"{c}: saved {secs:.0f} s after opening, with {auto} cells. Checked? "
+                            f"Open it again (--code {c}) or skip it")
+    rounds, images = {}, {}
+    for q in queue:
+        c, rnd = q["code"], tiling._as_int(q.get("round")) or 1
+        state = "skipped" if c in skips else "reviewed" if c in saved else "open"
+        for key, d in ((rnd, rounds), (q["image"], images)):
+            g = d.setdefault(key, dict(queued=0, reviewed=0, skipped=0, open=0, open_codes=[], cells=0, added=0))
+            g["queued"] += 1
+            g[state] += 1
+            if state == "open":
+                g["open_codes"].append(c)
+            if state == "reviewed":
+                g["cells"] += tiling._as_int(saved[c].get("final_cells"))
+                g["added"] += tiling._as_int(saved[c].get("added"))
+    output = rdir.parent
+    counts = tiling.read_csv_rows(output / "counts" / "image_counts.csv") if rdir.name == "review" else []
+    dens = {r["image"]: tiling._as_float(r.get("cells_per_mm2_tissue")) for r in counts}
+    known = [v for v in dens.values() if v]
+    if len(known) >= 3:
+        med = float(np.median(known))
+        for image, v in sorted(dens.items()):
+            if v is not None and v < LOW_DENSITY * med:
+                open_ = images.get(image, {}).get("open", 0)
+                warnings.append(f"{image}: {v:g} cells/mm2 of tissue, under a quarter of the run's median ({med:g}). "
+                                "Check its staining and colour channel before reviewing"
+                                + (f" ({open_} open tiles; skip them with --images if it failed)" if open_ else ""))
+    for image, g in images.items():
+        if image in dens:
+            g["density"] = dens[image]
+    train = {}
+    if training:
+        tdir = Path(training).expanduser().resolve()
+        me = str(output.resolve())
+        done = {r["code"] for r in tiling.read_csv_rows(tdir / "fields.csv") if r["run"] == me}
+        traces = [r for r in tiling.read_csv_rows(tdir / "traces.csv") if r["run"] == me]
+        todo = sorted(c for c, r in saved.items() if r["tool"] == "napari" and c not in skips and c not in done)
+        undecided = sum(r["suggested"] == "check" and not r["decision"].strip() for r in traces)
+        train = dict(triaged=len(done), not_triaged=todo, undecided=undecided)
+        if todo:
+            warnings.append(f"{len(todo)} reviewed tiles not triaged yet: python scripts/finetune.py triage {tdir} <every run>")
+        if undecided:
+            warnings.append(f"{undecided} odd outlines without a decision in {tdir / 'traces.csv'} (they count as skip)")
+    reviewers = {}
+    for c, r in saved.items():
+        if c not in skips:
+            v = reviewers.setdefault(r.get("reviewer", ""), dict(tiles=0, last=""))
+            v["tiles"] += 1
+            v["last"] = max(v["last"], r.get("saved_at", ""))
+    return dict(run=str(output if rdir.name == "review" else rdir), rounds=rounds, images=images,
+                skips=skips, reviewers=reviewers, warnings=warnings, training=train,
+                next=next((q["code"] for q in queue if q["code"] not in saved and q["code"] not in skips), None))
+
+
+def _codes(codes: Sequence[str], most: int = 12) -> str:
+    """T0025-T0031, T0040: runs of consecutive codes joined."""
+    nums = sorted(int(c[1:]) for c in codes if c[1:].isdigit())
+    parts, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        parts.append(f"T{nums[i]:04d}" + (f"-T{nums[j]:04d}" if j > i else ""))
+        i = j + 1
+    return ", ".join(parts[:most]) + (f", ... ({len(nums)} in all)" if len(parts) > most else "")
+
+
+def format_status(st: dict) -> str:
+    out = [f"Run {st['run']}", "", f"{'Round':<8}{'queued':>8}{'reviewed':>10}{'skipped':>9}{'open':>6}  open codes"]
+    for rnd, g in sorted(st["rounds"].items()):
+        out.append(f"{rnd:<8}{g['queued']:>8}{g['reviewed']:>10}{g['skipped']:>9}{g['open']:>6}  {_codes(g['open_codes'])}")
+    width = max([len(i) for i in st["images"]] + [5]) + 2
+    out += ["", f"{'Image':<{width}}{'queued':>8}{'reviewed':>10}{'skipped':>9}{'open':>6}{'cells':>8}{'added':>7}{'auto/mm2':>10}"]
+    for image, g in sorted(st["images"].items()):
+        d = g.get("density")
+        out.append(f"{image:<{width}}{g['queued']:>8}{g['reviewed']:>10}{g['skipped']:>9}{g['open']:>6}"
+                   f"{g['cells']:>8}{g['added']:>7}{'' if d is None else f'{d:g}':>10}")
+    out.append("(cells = cells in the reviewed tiles after review; added = outlines a reviewer drew; "
+               "auto/mm2 = automatic count per mm2 of tissue, whole image)")
+    if st["reviewers"]:
+        out += ["", "Reviewers: " + "; ".join(f"{k or '?'} {v['tiles']} tiles, last {v['last'][:10]}"
+                                              for k, v in sorted(st["reviewers"].items()))]
+    if st["skips"]:
+        by = {}
+        for r in st["skips"].values():
+            by.setdefault(r.get("why") or "no reason given", []).append(r["code"])
+        out += ["", "Skipped:"] + [f"  {_codes(c)}: {why}" for why, c in sorted(by.items())]
+    if st["training"]:
+        t = st["training"]
+        out += ["", f"Training folder: {t['triaged']} tiles triaged, {len(t['not_triaged'])} reviewed tiles not yet, "
+                    f"{t['undecided']} odd outlines without a decision"]
+    out += ["", "Check:" if st["warnings"] else "Check: nothing found"] + [f"  - {w}" for w in st["warnings"]]
+    if st["next"]:
+        out += ["", f"Next open tile: {st['next']}"]
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------- command line
 def main(argv=None):
     import argparse
@@ -1282,6 +1456,16 @@ def main(argv=None):
     m = sub.add_parser("merge", help="bring reviews done on copies of review/ back into the run")
     m.add_argument("run")
     m.add_argument("copies", nargs="+", help="the reviewers' review/ folders (or run folders)")
+    ss = sub.add_parser("status", help="what is reviewed, skipped and open, and what to check (read only)")
+    ss.add_argument("runs", nargs="+", help="run folders (or review/ folders)")
+    ss.add_argument("--training", default=None, help="a finetune.py training folder: is every review triaged?")
+    sk = sub.add_parser("skip", help="take queued tiles out of the round (review, counts, training), or put them back")
+    sk.add_argument("run")
+    sk.add_argument("codes", nargs="*", help="tile codes, e.g. T0060 T0064")
+    sk.add_argument("--images", nargs="*", default=[], help="every queued tile of these images (part of the name)")
+    sk.add_argument("--why", default="", help="the reason, shown to reviewers and in status")
+    sk.add_argument("--reviewer", default="", help="your initials")
+    sk.add_argument("--undo", action="store_true", help="put the tiles back in the round")
     st = sub.add_parser("stitch", help="whole-image label TIF")
     st.add_argument("run")
     st.add_argument("sample")
@@ -1321,7 +1505,24 @@ def main(argv=None):
         g = merge_reviews(a.run, a.copies)
         print(f"{g['tiles']} reviewed tiles and {g['traces']} hand traces merged"
               + (f"; {g['older_skipped']} older than the review here, not taken" if g["older_skipped"] else "")
+              + (f"; {g['skips']} skipped tiles" if g["skips"] else "")
               + f". Then: python scripts/review.py count {a.run}")
+    elif a.cmd == "status":
+        print("\n\n".join(format_status(review_status(r, a.training)) for r in a.runs))
+    elif a.cmd == "skip":
+        if not a.codes and not a.images:
+            p.error("skip: name tile codes or --images")
+        if not a.undo and not a.why:
+            p.error("skip: say why (--why), so reviewers and the model keeper know")
+        try:
+            changed = skip_tiles(a.run, a.codes, a.images, a.why, a.reviewer, a.undo)
+        except ValueError as e:
+            p.error(f"skip: {e}")
+        print(f"{len(changed)} tiles {'back in the round' if a.undo else 'skipped'}: {_codes(changed, most=50) or 'none changed'}"
+              f" -> {review_dir(a.run) / 'skip.csv'}")
+        if (Path(a.run) / "counts" / "run.json").exists():
+            import run_card
+            run_card.refresh(a.run)
     else:
         print(stitch_retina(a.run, a.sample, a.image))
 

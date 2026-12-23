@@ -241,6 +241,36 @@ and every log line is kept. Do not let two people save into the same `review/` f
 A copy of `review/` carries the run's settings (`review/run.json`), so Shift-R uses the run's model when
 `RBPMS_MODELS` is set on the reviewer's computer, and micro-SAM's own model otherwise.
 
+### Where a review stands, and tiles to leave out
+
+Run this before handing a folder over, when it comes back, and before training. It only reads:
+
+```bash
+python scripts/review.py status output-microsam/<run> [<other run> ...] [--training <training folder>]
+```
+
+It prints, per round and per image, what is queued, reviewed, skipped and still open (with the open codes), the
+cells in the reviewed tiles, who reviewed, and a **Check** list:
+
+- a tile saved too quickly for its size (under 0.1 s per cell, 50 cells or more), or with objects left undecided:
+  open it again (`review_napari.py <run> --reviewer <initials> --code T0024`) or skip it;
+- an image counted at under a quarter of the run's median density: look at its staining and colour channel before
+  anyone reviews it;
+- with `--training`: reviewed tiles not triaged yet, and odd outlines in `traces.csv` without a decision.
+
+To take tiles out of the round (failed staining, torn tissue, a review you do not trust):
+
+```bash
+python scripts/review.py skip output-microsam/<run> --images "MIP_West L6" --why "no RBPMS stain on any channel" --reviewer WL
+python scripts/review.py skip output-microsam/<run> T0024 --why "saved before it was checked" --reviewer WL
+python scripts/review.py skip output-microsam/<run> T0024 --undo                      # put it back
+```
+
+Skipped tiles are listed with the reason in `review/skip.csv`, which travels with the folder. napari and Fiji do not
+offer them (napari opens one with `--code`, and says it is skipped), `count` leaves them out, and `finetune.py` never
+trains on them, even if they were saved. A skip made on a reviewer's copy comes back with `merge`; an `--undo` on a
+copy does not, so undo in the run itself.
+
 ## 4. Counts
 
 Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:

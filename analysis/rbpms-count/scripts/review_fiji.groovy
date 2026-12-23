@@ -69,7 +69,8 @@ def logFile = new File(rdir, "fiji_log.csv")
 def logHeader = "code,sample,image,tile,reviewer,saved_at,seconds,auto_cells,removed,added,final_cells,note"
 if (!logFile.exists()) logFile.text = logHeader + "\n"
 def done = readCsv(logFile)*.code as Set
-def todo = queue.findAll { redo || !done.contains(it.code) }
+def skipped = readCsv(new File(rdir, "skip.csv"))*.code as Set     // `python scripts/review.py skip`
+def todo = queue.findAll { !skipped.contains(it.code) && (redo || !done.contains(it.code)) }
 if (!todo) {
     if (simulate) { println "nothing to review"; System.exit(0) }
     IJ.showMessage("RGC review", "Nothing to review: every queued tile is already reviewed.")

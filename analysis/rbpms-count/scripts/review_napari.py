@@ -365,7 +365,15 @@ def main(argv=None):
         codes = [args.code]
     print(f"Reviewing run {rdir.resolve().parent}")
     small = {q["code"] for q in rv.read_queue(rdir) if q.get("pick") == "field"}
+    skipped = rv.read_skips(rdir)
+    if args.code in skipped:
+        print(f"{args.code} is skipped ({skipped[args.code].get('why') or 'no reason given'}); opening it anyway. "
+              f"Put it back with: python scripts/review.py skip {args.run} {args.code} --undo")
+    elif not args.code and skipped:
+        print(f"{sum(c in skipped for c in codes)} skipped tiles left out (review/skip.csv)")
     for code in codes:
+        if code in skipped and not args.code:
+            continue
         n_check = args.check if args.check is not None else 4 if code in small else 15
         done = rv.reviewed_codes(rdir)
         if code not in done or args.code:

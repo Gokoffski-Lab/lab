@@ -183,6 +183,65 @@ class TestReview(unittest.TestCase):
         self.assertEqual((row["removed"], row["added"]), ("0", "0"))
 
 
+    def test_skip_takes_tiles_out_of_review_counts_and_training(self):
+        import shutil
+        import finetune
+        rv.build_queue(self.out, n_tiles=4, audit_fraction=0.25, seed=1, progress=False)
+        a, b, c = [q["code"] for q in rv.read_queue(self.rdir)]
+        for code in (a, b):
+            rv.save_review(self.rdir, code, rv.load_tile(self.rdir, code)["counted"], "WL", rv._now())
+        self.assertEqual(len(rv.count_reviewed(self.out)), 2)
+        self.assertEqual(rv.skip_tiles(self.out, [b, c], why="no stain, channel 1", reviewer="WL"), [b, c])
+        self.assertEqual(rv.skip_tiles(self.out, [b], why="again"), [])                # already skipped
+        self.assertEqual(rv.read_skips(self.rdir)[b]["why"], "no stain; channel 1")    # no commas for Fiji
+        self.assertIsNone(rv.next_code(self.rdir))                                     # a saved, b and c skipped
+        self.assertEqual([r["code"] for r in rv.count_reviewed(self.out)], [a])
+        self.assertEqual([q["code"] for q in finetune._saved(self.rdir)], [a])
+        with self.assertRaises(ValueError):
+            rv.skip_tiles(self.out, ["T9999"], why="x")
+        with self.assertRaises(ValueError):
+            rv.skip_tiles(self.out, images=["no such retina"], why="x")
+        self.assertEqual(rv.skip_tiles(self.out, [c], undo=True), [c])
+        self.assertEqual(rv.next_code(self.rdir), c)
+        self.assertEqual(sorted(rv.skip_tiles(self.out, images=["9001L"], why="all")), [a, c])
+        # a skip made on a reviewer's copy comes back with merge
+        rv.skip_tiles(self.out, [a, c], undo=True)
+        copy = Path(self.tmp.name) / "copy" / "review"
+        shutil.copytree(self.rdir, copy)
+        rv.skip_tiles(copy, [c], why="torn")
+        self.assertEqual(rv.merge_reviews(self.out, [copy])["skips"], 1)
+        self.assertEqual(sorted(rv.read_skips(self.rdir)), [b, c])
+
+    def test_status_counts_rounds_and_flags_what_to_check(self):
+        rv.build_queue(self.out, n_tiles=4, audit_fraction=0.25, seed=1, progress=False)
+        a, b, c = [q["code"] for q in rv.read_queue(self.rdir)]
+        t = rv.load_tile(self.rdir, a)
+        row = rv.save_review(self.rdir, a, t["counted"], "WL", rv._now(), undecided=4)   # saved at once
+        rv.skip_tiles(self.out, [b], why="torn")
+        old = rv.QUICK_MIN_CELLS
+        rv.QUICK_MIN_CELLS = 1
+        try:
+            st = rv.review_status(self.out)
+        finally:
+            rv.QUICK_MIN_CELLS = old
+        (g,) = st["rounds"].values()
+        self.assertEqual((g["queued"], g["reviewed"], g["skipped"], g["open"]), (3, 1, 1, 1))
+        self.assertEqual(g["open_codes"], [c])
+        self.assertEqual(st["next"], c)
+        self.assertEqual(st["images"]["9001L_a1"]["cells"], row["final_cells"])
+        self.assertTrue(any("undecided" in w and a in w for w in st["warnings"]))
+        self.assertTrue(any("saved" in w and a in w for w in st["warnings"]))
+        text = rv.format_status(st)
+        self.assertIn("torn", text)
+        self.assertIn(f"Next open tile: {c}", text)
+        # an image counted far below the others is flagged
+        counts = self.out / "counts" / "image_counts.csv"
+        rows = rv.tiling.read_csv_rows(counts)
+        extra = [dict(rows[0], image=f"other{i}", cells_per_mm2_tissue=v) for i, v in enumerate((100, 120))]
+        rv.tiling.write_csv_rows(counts, list(rows[0]), [dict(rows[0], cells_per_mm2_tissue=2)] + extra)
+        self.assertTrue(any(w.startswith("9001L_a1: 2 cells/mm2") for w in rv.review_status(self.out)["warnings"]))
+
+
 def tiling_int(v):
     return int(float(v or 0))
 

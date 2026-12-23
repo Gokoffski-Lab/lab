@@ -64,6 +64,9 @@ The **model keeper** (one person at a time) runs this. Everyone else counts and 
 4. **Triage** all reviewed runs so far into the training folder:
    `python scripts/finetune.py triage <training> <run1> <run2> ...`. Look at `check_*.png` and type `use` or `skip`
    in `traces.csv` (decisions are kept when triage runs again).
+   Then `python scripts/review.py status <run1> <run2> ... --training <training>` must show no tile left to triage,
+   no outline without a decision, and no quick or undecided save; skip a tile you do not trust
+   (`review.py skip <run> <code> --why ...`) rather than training on it.
 5. **Export** with the held-out retina left out: `python scripts/finetune.py export <training> --hold-out <held-out>`.
    It needs reviewed fields from at least two retinas.
 6. **Train** on HPC3: `sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/finetune.sbatch <training> rgc-v3`.

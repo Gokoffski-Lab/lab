@@ -45,17 +45,21 @@ def read_run(run) -> dict:
     s.setdefault("labels_format", 1)
     return dict(path=run, name=f"{run.parent.name}/{run.name}", settings=s, info=info,
                 images=read(run / "counts" / "image_counts.csv"), log=log, queue=read(run / "review" / "queue.csv"),
-                agreement=read(run / "review" / "reviewed_tiles.csv"), checks=read(run / "review" / "area_check.csv"),
+                skips=read(run / "review" / "skip.csv"), agreement=read(run / "review" / "reviewed_tiles.csv"), checks=read(run / "review" / "area_check.csv"),
                 estimate=read(run / "counts" / "image_counts_estimated.csv"))
 
 
 def _review_line(r: dict) -> str:
     if not r["queue"]:
         return "not queued"
-    if not r["log"]:
-        return f"0 of {len(r['queue'])} reviewed"
-    return (f"**{len(r['log'])} of {len(r['queue'])} reviewed** ({', '.join(sorted({x['reviewer'] for x in r['log']}))}, "
-            f"last {max(x['saved_at'] for x in r['log'])[:10]})")
+    skipped = {x["code"] for x in r.get("skips", [])}
+    log = [x for x in r["log"] if x["code"] not in skipped]
+    n = len(r["queue"]) - len(skipped)
+    tail = f", {len(skipped)} skipped" if skipped else ""
+    if not log:
+        return f"0 of {n} reviewed{tail}"
+    return (f"**{len(log)} of {n} reviewed** ({', '.join(sorted({x['reviewer'] for x in log}))}, "
+            f"last {max(x['saved_at'] for x in log)[:10]}){tail}")
 
 
 def write_card(run) -> Path | None:
