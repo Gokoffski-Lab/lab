@@ -88,6 +88,14 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
    Shift-X delete, Shift-A take a hidden object, Shift-Z undo, Shift-N save and go on. Saving writes
    `review/corrected/<code>.tif` and `.csv` and a line in `review/log.csv`. Then 15 random cells per tile are traced
    by hand without showing their outline (`review/area_check.csv`); `--repeat-check` traces 30 of them again.
+   **Where it stands**: `python scripts/review.py status <run> [<run> ...] [--training <folder>]` (read only) gives
+   queued, reviewed, skipped and open tiles per round and image, and flags saves too quick for the tile (under
+   0.1 s per cell, from 50 cells) or with objects left undecided, images under a quarter of the run's median density
+   (staining or channel), and with `--training` tiles not triaged and odd outlines without a decision. Run it when a
+   folder is handed over, when it comes back and before training.
+   **Skipping**: `python scripts/review.py skip <run> <codes> | --images <name> --why "<reason>" [--undo]` writes
+   `review/skip.csv`. A skipped tile is not offered in napari or Fiji, not counted and never trained on; `merge`
+   brings skips back from reviewers' copies.
 4. **Counts after review** (notebook section 9, or `python scripts/review.py count <run>`). Compares each corrected
    tile with micro-SAM's (cells matched at IoU ≥ 0.5, both restricted to cells the tile owns; for Fiji points,
    automatic points left in place) in
@@ -111,6 +119,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 | Clover layout and fields | `counts/clover_layout.csv`, `counts/fields.csv`, `fields/<retina>/<image>.jpg` | fields runs: where the centre, petals and fields are |
 | Field counts | `counts/field_counts.csv` | fields runs: automatic and reviewed cells and density per field |
 | Review round | `review/queue.csv`, `review/images/`, `review/auto/` | what a reviewer needs, by tile code |
+| Skipped tiles | `review/skip.csv` | tiles out of the round, who skipped them and why |
 | Corrections | `review/points/<code>.csv` + `review/fiji_log.csv` (Fiji); `review/corrected/<code>.tif` + `review/log.csv` (napari) | corrected points or labels, who changed what |
 | Agreement and counts after review | `review/reviewed_tiles.csv`, `counts/image_counts_reviewed.csv` | precision, recall, reviewed counts |
 | Results | `results/` | per image, retina, animal; figures |
@@ -123,7 +132,7 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 - Tests use synthetic images and a stand-in segmenter (`python -m unittest discover -s analysis/rbpms-count/tests -v`):
   `test_microsam_batch.py` (tiling, border ownership, statuses, resuming), `test_clover.py` (cuts, petals, field
   placement on synthetic clovers, tears, hand layouts, fields runs, Fiji points) and `test_review.py` (queue, split, save,
-  agreement, counts after review, stitching). The napari window was checked headless with napari 0.10; the first
+  agreement, counts after review, stitching, skipping, status). The napari window was checked headless with napari 0.10; the first
   real review must be done on a lab computer.
 
 ## Tracking log
@@ -149,4 +158,5 @@ micro-SAM results can still be compared with these counts in notebook section 10
 ## History
 Moved from `Gokoffski-Lab/rbpms-count`, code only. Whole-image tiling and non-TIFF normalization were integrated on
 `rbpms-count/segment-tifs`. micro-SAM batch counting added 2026-12-01; napari review workflow added and the Fiji
-pipeline retired 2026-12-04. Sampling fields (3 per clover petal) and Fiji point review added 2026-12-07.
+pipeline retired 2026-12-04. Sampling fields (3 per clover petal) and Fiji point review added 2026-12-07. `review.py status` and `review.py skip`
+added 2026-12-23.

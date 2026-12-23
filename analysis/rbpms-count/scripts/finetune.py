@@ -38,7 +38,7 @@ def _key(r: dict) -> tuple:
 
 
 def _saved(rdir) -> list[dict]:
-    done = rv.reviewed_codes(rdir)
+    done = rv.reviewed_codes(rdir) - set(rv.read_skips(rdir))          # a skipped tile never trains
     return [q for q in rv.read_queue(rdir) if q["code"] in done and (Path(rdir) / "corrected" / f"{q['code']}.tif").exists()]
 
 
