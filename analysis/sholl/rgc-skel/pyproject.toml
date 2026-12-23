@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rgc-skel"
+version = "0.1.0"
+description = "Automated RGC dendrite skeletonization: kimimaro + Cellpose soma nodes + E-Cut + navis Sholl"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy",
+  "scipy",
+  "scikit-image",
+  "tifffile",
+  "pyyaml",
+  "pandas",
+  "matplotlib",
+  "connected-components-3d",
+  "kimimaro>=5",
+  "E-Cut>=0.2",
+  "pulp<3",                 # E-Cut 0.2 passes LpVariable bounds positionally; PuLP 3+ rejects that
+  "navis>=1.8",
+]
+
+[project.optional-dependencies]
+ims = [
+    "h5py",
+    "zarr>=3,<3.2",
+]
+cellpose = ["cellpose"]
+test = ["pytest"]
+
+[project.scripts]
+rgcskel = "rgcskel.cli:main"
+
+[tool.setuptools]
+packages = ["rgcskel"]
+
+[tool.setuptools.package-data]
+rgcskel = ["default.yaml"]

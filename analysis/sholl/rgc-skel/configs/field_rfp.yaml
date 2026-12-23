@@ -1,0 +1,16 @@
+# Whole-field run on deconvolved, stitched 40x Imaris files, RFP channel.
+# Tracing settings = tuning run 4 (best balance of coverage and clean tracing on the test crop).
+# Voxel size is taken from field.zarr; no need to set it here.
+foreground:
+  noise_k: 4.0
+  smooth_sigma_um: 0.8
+  background_sigma_um: 3.0
+  closing_um: 1.0
+measure:
+  prune_twigs_um: 8.0
+output:
+  write_foreground: false   # ~0.2 GB per task; turn on to inspect masks
+field:
+  channel: 2
+  level: 1
+  box_radius_um: 150
