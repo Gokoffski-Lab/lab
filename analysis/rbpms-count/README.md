@@ -18,14 +18,16 @@ density per retina and per region. The whole retina can be counted later with th
 
 | Step | What happens | Where |
 |---|---|---|
-| **0. Mark the clovers** | on each image, drag a circle onto the optic nerve head and click each petal tip; the fields are previewed as you go | `scripts/mark_clover.py` |
-| **1. Automatic count** | the batch uses your marks (or finds each clover's centre and petals itself), places the 12 fields and lets micro-SAM outline every cell in them. Cells of RGC size and brightness are counted; clusters of touching cells (too large) and faint objects (dim) are kept for review | `microsam_count.ipynb`, or HPC3 for big batches |
-| **2. Check the fields** | one picture per retina shows the centre, petals and fields; move a wrong centre or petal by hand | notebook section 5b |
-| **3. Review queue** | every field of whole retinas (50 per round); each image shows an arrow to the clover centre | notebook section 8 |
-| **4. Review** | **Fiji**: add or remove one point per cell (quickest, count only). **napari**: split clusters and fix outlines | `scripts/review_fiji.groovy`, `scripts/review_napari.py` |
-| **5. Counts** | reviewed fields replace the automatic ones; density per field, region and retina | notebook sections 5b and 9 |
+| **0. Mark the clovers** (sampling-fields runs) | on each image, drag a circle onto the optic nerve head and click each petal tip; the fields are previewed as you go | `scripts/mark_clover.py` |
+| **1. Automatic count** | micro-SAM outlines every cell, either in the 12 sampling fields of each clover (`sampling = "fields"`, quick) or over the whole retina tile by tile (`"grid"`, 2048 px tiles: for final counts, and for retinas without a usable clover layout). Doubtful outlines are then redrawn one cell at a time. Cells of RGC size and brightness are counted; the rest are kept for review | `microsam_count.ipynb`, or HPC3 for big batches |
+| **2. Check the fields** (sampling-fields runs) | one picture per retina shows the centre, petals and fields; move a wrong centre or petal by hand | notebook section 5b |
+| **3. Review queue** | sampling-fields run: every field of whole retinas (50 per round), each with an arrow to the clover centre. Whole-retina run: small random fields of every kind (dense, sparse, doubtful, much background) from every retina | `scripts/review.py queue` / `scripts/review.py fields` |
+| **4. Review** | **Fiji**: add or remove one point per cell (quickest, count only). **napari**: check the flagged outlines, redraw or split merged cells and add missed ones, then trace a few random cells by hand to check the areas | `scripts/review_fiji.groovy`, `scripts/review_napari.py` |
+| **5. Counts and areas** | reviewed fields replace the automatic ones; density per field, region and retina; for a whole-retina run, the corrected count with a 95% range; the area of every reviewed cell | notebook sections 5b and 9, `scripts/review.py count` |
+| **6. Better model** | outlines corrected in napari (not Fiji points) train a lab micro-SAM model, which is used only if it beats the current one on a retina it never saw | `scripts/finetune.py`, see [Sharing and improving the model](#sharing-and-improving-the-model) |
 
-The corrected tiles are also the training data for a lab version of the model (fine-tuning, planned).
+The corrected tiles are also the training data for a lab version of the model (section 5, not trained yet).
+Every run folder has a `RUN.md`: its settings, counts and what was reviewed.
 The old Fiji pipeline (`rbpms_count.ipynb`, Simple RGC counts reviewed in Fiji) is **retired**. It stays in this
 folder, documented at the end of this page, so older counts can be reproduced.
 
@@ -109,16 +111,44 @@ directions in the layout CSV.
 Results: `counts/fields.csv` (where each field is), `counts/field_counts.csv` (cells and cells/mm² per field, and
 after review the reviewed count), `counts/image_counts.csv` (per retina: cells in the 12 fields and their density).
 
+**Doubtful outlines are corrected automatically.** micro-SAM's batch engine marks all cell-like pixels and floods
+them from seeds, so it can join touching cells or spill into background. After that step, every outline that is
+dented or over the size limit is asked for again with a click on that one cell (`scripts/refine.py`): merged cells
+are split, ragged outlines redrawn, single smooth cells up to 42 µm are counted, and shapes that are nothing like a
+cell are dropped. What it cannot settle is flagged in the `check` column and is cyan in the review. Set `refine=False`
+(`--no-refine`) to turn it off. To add it to a finished run without segmenting again:
+
+```bash
+python scripts/microsam_batch.py run --data <images> --labels-from output-microsam/<old run> --output output-microsam/<new run>
+```
+
+**Compare with Imaris Spots**, if a retina was also counted there:
+`python scripts/compare_imaris.py output-microsam/<run> <folder with .ims files>` matches spots and cells one to one
+and writes `imaris/summary.csv`. Spots may cover part of a retina only. They are a second automatic method, not the truth.
+
 ## 2. Review queue
 
-Notebook section 8, or from a terminal where the images are (HPC3 or the computer that ran the batch):
+From a terminal where the images are (HPC3 or the computer that ran the batch):
+
+```bash
+python scripts/review.py fields output-microsam/<run> --fields 40 --images <retina> <retina>
+```
+
+A field is a 0.6 mm square. Fields are sorted by retina and by profile: density (dense, medium, sparse, no cells), and
+whether many outlines were doubtful or much background was left out. One random field of every group comes first, then
+more from the groups with most cells. Because the choice is random within a group, `review.py count` can correct the
+whole retina from the fields (`counts/image_counts_estimated.csv`, with a 95% range). `--images` leaves out retinas
+without stained cells; `--skip-reviewed-in <old run>` leaves out places already reviewed in another run.
+
+Whole tiles (2 mm, up to 2,700 cells and over an hour) can still be queued with notebook section 8 or:
 
 ```bash
 python scripts/review.py queue output-microsam/<run> --tiles 50
 ```
 
-In a fields run it takes **every field of whole retinas** (12 per retina, up to `--tiles` per round). In a grid run
-it picks tiles across retinas, from sparse to dense, plus a few with nothing flagged. It shuffles them, names them `T0001`, `T0002`, ... and copies what a reviewer needs into
+In a sampling-fields run `queue` takes **every field of whole retinas** (12 per retina, up to `--tiles` per round). In
+a grid run it picks tiles across retinas, from sparse to dense, plus a few with nothing flagged. Either way (`fields`
+or `queue`) the places are shuffled, named `T0001`, `T0002`, ... and what a reviewer needs is copied into
 `output-microsam/<run>/review/`. **Only that `review/` folder needs to go to the reviewer's computer** (copy it with
 the lab drive or `scp`). A new round is queued only when you run it again; tiles already queued are not picked twice.
 If the batch ran on another computer, add `--data <images folder here>` so the images are found by name.
@@ -149,41 +179,37 @@ conda activate rbpms-microsam
 python scripts/review_napari.py output-microsam/<run> --reviewer <your initials>
 ```
 
-(`<run>` can also be the copied `review/` folder.) napari opens the next tile to review:
+(`<run>` can also be the copied `review/` folder.) Each tile has two parts.
 
-| Layer | Colour | What it is |
-|---|---|---|
-| `image` | grey | the RBPMS channel |
-| `cells` (`committed_objects` with micro-SAM tools on) | magenta outlines | the cells that will be counted: this is what is saved |
-| `review: clusters` | cyan | objects too large to be one cell, usually touching cells |
-| `review: dim` | yellow | objects fainter than the contrast rule: real cells or background |
-| `set aside: background` | orange, hidden | objects both too large and too dim (usually polygons over background): not reviewed; tick the eye to see them, Shift-A pulls one back as a cell |
-| `neighbours` | grey outlines | cells that belong to the next tile, for context (not editable) |
-| `counting area` | white box | only cells whose centre is inside are counted for this tile (in a fields run: the field) |
-| `towards centre (ONH)` | yellow line | fields runs: points to the clover centre, labelled with the distance |
-
-Point at an object with the mouse, then:
+**Count and outlines.** The `cells` layer is what gets counted and measured. It starts with micro-SAM's cells plus
+the bright objects over the size limit, because on the first real retina most of those were one large RGC. **Cyan**
+outlines are the ones to look at (large, ragged, or perhaps two cells); the rest are magenta. Only cells whose centre
+is inside the white box count for this tile (in a sampling-fields run: the field). Dim objects and background are
+hidden; tick their eye to see them. In a sampling-fields run a yellow line points to the clover centre (ONH),
+labelled with the distance.
 
 | Key | Does |
 |---|---|
-| **Shift-A** | accept the cyan or yellow object as one cell |
-| **Shift-W** | split it into cells automatically (watershed at the brightness peaks). Check the result |
-| **Shift-X** | delete the object (a review object, or else a counted cell) |
-| **Shift-N** | save this tile and open the next one |
+| **Shift-F** | go to the next cyan outline. If it is fine, just press it again |
+| **Shift-R** | redraw the cell under the mouse with micro-SAM. For two merged cells, press it on one, then on the other. Also adds a missed cell |
+| **Shift-D** | draw a cell by hand: click around it, double-click to finish (delete a wrong outline first) |
+| **Shift-W** | split an outline at its brightness valleys |
+| **Shift-X** | delete the cell |
+| **Shift-A** | take a dim or background object (when shown) as a cell |
+| **Shift-Z** | undo (last 15 changes) |
+| **Shift-N** | save and go on |
 
-The panel on the right has the same buttons, plus **Accept all remaining**, **Reject all remaining**, **Save** and
-**Save and quit**. To split a cluster with micro-SAM instead: click once on each cell with the point tool (tick
-**batched** so each point becomes its own cell), press **S** to segment and **C** to commit, then Shift-X on the cyan
-object. napari's own paint, fill and erase tools work in the `cells` layer too.
+Shift-R takes about 3 seconds in a new place without a GPU, 1 second close by. Always look at the result: in a test
+on 7 real merged pairs it separated 6 into two cells, and it is unreliable on dim objects and vessels.
+
+**Area check.** Then 15 random cells of the tile, or 4 of a small field (`--check <n>`; 0 = none), are shown without their outline. Draw around
+the cell with the yellow dot, at the edge you see, and press **Shift-N**; **Shift-J** = can't judge, **Shift-X** = draw
+again, **Shift-Z** = back one. On another day, or with a second person, trace 30 of them again with `--repeat-check`:
+this shows how much hand tracing itself varies.
 
 Each save writes `review/corrected/<code>.tif` (one value per cell, opens in napari, Fiji or QuPath), a table of its
-cells, and a line in `review/log.csv` (reviewer, time spent, cells added, removed and split). Objects still in the
-review layers when you save are not counted, and the log notes how many. Closing the window keeps every saved tile;
-the next start opens the first tile not saved yet. Open a tile again with `--code T0007`.
-
-The first open of a tile takes about 40 seconds on a laptop while micro-SAM prepares it (cached in
-`review/embeddings/`, about 250 MB per tile, deleted once the tile is saved; keep them with `--keep-embeddings`). If the micro-SAM tools fail to start, the window opens without them (Shift-W and painting
-still work), or start it that way with `--no-sam`.
+cells, and a line in `review/log.csv`. Closing the window keeps every saved tile and trace; the next start goes on
+from there. Open a tile again with `--code T0007`. `--no-sam` starts without micro-SAM.
 
 If napari cannot open a window at all ("Failed to create context", "Could not initialize GLX"), the computer's
 OpenGL does not work with the conda environment's Qt. This happens on some Linux desktops (Wayland). A separate
@@ -200,6 +226,21 @@ QT_QPA_PLATFORM=wayland ~/venvs/rgc-review/bin/python scripts/review_napari.py <
 
 Otherwise review on a lab Mac or Windows PC, or on an HPC3 Open OnDemand desktop.
 
+### Several reviewers
+
+Queue the rounds in one place (the run folder on CRSP) and give each reviewer a copy of `review/` and a round:
+
+```bash
+python scripts/review_napari.py <copy of review> --reviewer AB --round 2      # reviewer AB does round 2 only
+python scripts/review.py merge <run> <AB's review copy> <CD's review copy>     # back in the run, when they return them
+python scripts/review.py count <run>
+```
+
+`merge` brings in the corrected tiles, log lines and hand traces; a tile reviewed by two people keeps the newer save,
+and every log line is kept. Do not let two people save into the same `review/` folder over the network at once.
+A copy of `review/` carries the run's settings (`review/run.json`), so Shift-R uses the run's model when
+`RBPMS_MODELS` is set on the reviewer's computer, and micro-SAM's own model otherwise.
+
 ## 4. Counts
 
 Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:
@@ -208,26 +249,88 @@ Notebook section 9, or `python scripts/review.py count output-microsam/<run>`:
   added, precision and recall of micro-SAM, and the tool (fiji or napari; if a field was reviewed in both, the
   newer review counts).
 - `counts/field_counts.csv` (fields runs): the reviewed count and density of each reviewed field.
+- `counts/image_counts_estimated.csv` (whole-retina runs reviewed with `review.py fields`): each retina's corrected
+  count estimated from the random fields, with a 95% range.
+- `review/cell_areas.csv`: area and diameter of every reviewed cell; `origin` says whether the outline is micro-SAM's
+  batch outline (`auto`) or was changed in review (`edited`).
+- `review/area_agreement.csv` and `.png`: outlines against your hand traces (mean difference, 95% limits, overlap).
 - `counts/image_counts_reviewed.csv`: per image, with each reviewed tile's corrected count in place of the
   automatic one.
 - A whole-retina label image for viewing: `python scripts/review.py stitch output-microsam/<run> <retina> <image>`
   (large: about 4 bytes per pixel; run it on HPC3).
 
+## 5. Fine-tune micro-SAM on the corrections
+
+Needs reviewed fields from at least two retinas, one of them never shown to the model. `<training>` is a folder of your
+choice outside the repo.
+
+```bash
+python scripts/finetune.py triage <training> <run> [<run> ...]
+python scripts/finetune.py export <training> --hold-out <held-out>
+sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/finetune.sbatch <training> rgc-1       # on HPC3
+python scripts/models.py release <training>/checkpoints/rgc-1 --version rgc-v2 --note "rounds 1-3"   # into the shared folder
+CHECKPOINT=rgc-v2 SAMPLING=grid sbatch -A "$LAB_GPU_ACCOUNT" analysis/hpc3/microsam-count/job.sbatch <images> <new run>
+python scripts/finetune.py score <new run> --truth <reviewed run> --images <held-out>
+python scripts/models.py promote rgc-v2 --by <initials> --why "<held-out>: precision a -> b, recall c -> d, area ratio e -> f"
+```
+
+1. **Triage** lists every outline you drew, redrew or split in `traces.csv`. Outlines unlike one RGC (under 8 or over
+   42 µm, ragged, dim, in pieces, unlike your hand trace) are marked `check` and shown in `check_*.png`. Type `use` or
+   `skip` in the `decision` column; an empty cell follows the suggestion, and `check` then counts as `skip`.
+2. **Export** writes 512 px crops with all their cells, as micro-SAM's `sam_finetuning` notebook needs. A skipped
+   outline drops its whole crop: deleting only the outline would teach the model that the cell is background.
+   `export.json` and `traces.csv` hold paths of this computer, so triage and export where the reviewed runs are.
+3. **Train** updates the part that finds cells and the part that answers clicks together (`train_joint_sam2`; the
+   notebook trains them apart, which gives two files). One file then works for the batch run, the redrawing and napari.
+4. **Score** compares a run with the reviewed tiles. Use the new model only if it beats the current one, both with
+   `refine`, on the held-out retina.
+
+The hand traces of the area check are single cells, so they cannot train the cell finder. They stay a test of area.
+Fiji reviews save points, not outlines, so they correct counts but cannot train the model either.
+
+### Sharing and improving the model
+
+Models are not kept in this repository (it is public, and a model file is 0.2 to 1.5 GB). They live in one shared
+**models folder** on lab storage (CRSP), which everyone points `RBPMS_MODELS` at:
+
+```bash
+export RBPMS_MODELS=<CRSP lab share>/rbpms-count/models     # once, in ~/.bashrc (and on HPC3)
+python scripts/models.py list                              # * marks the current one
+```
+
+`--checkpoint rgc-v2` (or `current`) then works in the batch run, the notebook's `CHECKPOINT`, HPC3's `CHECKPOINT=` and
+`review_napari.py`. A run records the version, the file and its checksum in `counts/run.json` and `RUN.md`, never the
+word `current`, so a later promotion never mixes two models in one run. `release` keeps only the weights micro-SAM needs
+(half the training file), with the model's training card. A version is never replaced; train again under a new name.
+
+Each round of improvement:
+
+1. Count with the current model (`CHECKPOINT=current`), and queue review fields in that run.
+2. Reviewers correct the fields in napari (several at once: see [Several reviewers](#several-reviewers)).
+3. `triage` every reviewed run so far into one training folder on CRSP, decide the flagged outlines, `export`, `train`.
+4. `release` it as the next version, count the held-out retina with it, `score` it next to the current model.
+5. `promote` it only if it is better there; `--why` keeps the scores in `promotions.csv`. Otherwise keep the current one.
+
+Keep the **same held-out retina** for every version so the scores compare, and never review it for training. When
+more retinas are reviewed, hold out a second one as well. Full procedure: [MODELS.md](MODELS.md).
+
 ## What you get
 
 | In `output-microsam/<run>/` | What it is |
 |---|---|
+| `RUN.md` | settings, counts and review of this run; text under "Notes" is kept. `python scripts/run_card.py <runs> --index RUNS.md` also makes one table of several runs |
 | `counts/image_counts.csv` | automatic count per image (cells, tissue area, cells/mm², objects to review); in a fields run, over the 12 fields |
 | `counts/clover_layout.csv`, `counts/fields.csv`, `fields/<retina>/<image>.jpg` | fields runs: centre, petals and fields of each clover |
 | `counts/field_counts.csv` | fields runs: cells and density per field, automatic and reviewed |
 | `counts/tiles.csv` | one row per tile |
-| `cells/<retina>/<tile>.csv` | every object: size, brightness, contrast and `status` (counted, review_cluster, review_dim, rejected_background, rejected_small, neighbour) |
+| `cells/<retina>/<tile>.csv` | every object: size, brightness, contrast and `status` (counted, review_cluster, review_dim, rejected_background, rejected_small, neighbour), `outline` (auto, redrawn, split, large), `check` (why to look at it) |
 | `labels/<retina>/<tile>.tif` | every object of the padded tile as labels, numbered as in the CSV |
 | `overlays/<retina>/<tile>.jpg` | the tile with counted cells in magenta and the rest in cyan |
 | `results/` | tables per image, retina and animal, and figures |
 | `review/queue.csv`, `images/`, `auto/` | the review rounds and their tiles |
-| `review/points/`, `review/fiji_log.csv` | your corrections in Fiji |
-| `review/corrected/`, `review/log.csv` | your corrections in napari |
+| `review/points/`, `review/fiji_log.csv` | your corrections in Fiji (points: counts only, cannot train the model) |
+| `review/corrected/`, `review/log.csv`, `review/area_check.csv` | your corrections and hand traces in napari |
+| `review/cell_areas.csv`, `review/area_agreement.csv`, `.png` | cell areas, and how well they match the hand traces |
 | `review/reviewed_tiles.csv`, `counts/image_counts_reviewed.csv` | agreement and counts after review |
 
 ---
@@ -537,16 +640,26 @@ python -m unittest discover -s tests -v
 ```
 
 `test_microsam_batch.py` checks the micro-SAM batch (tiling, cells on tile borders, size and contrast limits,
-statuses, resuming) and `test_review.py` the review queue, splitting, saving and counting after review. Both use a
-stand-in segmenter, so they need numpy, tifffile and scikit-image but not micro-SAM, PyTorch or napari.
+statuses, resuming) and `test_review.py` the review queue, splitting, saving and counting after review. `test_fields_finetune.py` checks fields,
+estimates, run pages and the training export. `test_models_merge.py` checks shared model versions (release, promote,
+names pinned in runs; needs PyTorch) and merging reviews done on copies. `test_refine.py` checks the
+automatic corrections and the Imaris comparison. All use a stand-in segmenter, so they need numpy, tifffile and scikit-image but not micro-SAM, PyTorch or napari.
 `test_tiling.py` and `test_ledger.py` run in pure Python. `test_pipeline_fiji.py` runs the retired Fiji pipeline
 in headless Fiji when Fiji is installed (set `RBPMS_TEST_FIJI=1` to fail if Fiji is missing).
 
 ```
 microsam_count.ipynb           the notebook: count, review queue, counts after review
 scripts/microsam_batch.py      micro-SAM batch run: read planes, tile, segment, classify, fold
+scripts/refine.py              automatic correction of doubtful outlines
+scripts/compare_imaris.py      a run against Imaris Spots
+scripts/run_card.py            RUN.md for every run, and a table of runs
+scripts/finetune.py            triage, training crops, training, scoring of a lab model
+scripts/models.py              the shared models folder: release, promote, version names (see MODELS.md)
 scripts/review.py              review queue, edits, corrected-tile counts, agreement, stitching
 scripts/review_napari.py       the napari review window
+scripts/review_fiji.groovy     the Fiji point review (sampling-fields runs)
+scripts/clover.py              clover centre, petals and sampling fields
+scripts/mark_clover.py         mark the clovers by hand in napari
 scripts/tiling.py              tile grid geometry, core partition (shared with the Fiji pipeline)
 environment-microsam.yml       the conda environment (micro-SAM, napari)
 tests/                         unit tests and synthetic end-to-end tests

@@ -18,6 +18,7 @@ dependencies:
   - magicgui
   - scikit-image         # automatic split of clusters during review
   - scipy
+  - h5py                 # reads Imaris .ims files (scripts/compare_imaris.py)
   # - pytorch=*=cuda*
   # - cuda-version=12
   - numpy

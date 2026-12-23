@@ -14,6 +14,7 @@ whole flat-mount images in batch:
 3. **Segment and count.** micro-SAM segments the padded window. A cell is counted by the one tile
    whose core holds its centroid, and only if its diameter is inside the size range. Every tile's
    result is appended to `counts/tiles.csv` as soon as it is done, so a run can stop and resume.
+   With `refine` (the default), doubtful outlines are first asked for again one by one (`refine.py`).
 4. **Fold.** Tiles add up to one row per original image in `counts/image_counts.csv`.
 
 Only numpy and tifffile are needed to plan, measure and fold (so the tests run without a GPU or
@@ -23,6 +24,8 @@ From a terminal (for example on HPC3 with a GPU):
     python scripts/microsam_batch.py survey --data data
     python scripts/microsam_batch.py run --data data --output output/microsam --model hvit_b_cells
     python scripts/microsam_batch.py run --data data --output output/microsam-fields --sampling fields
+    # correct the outlines of a finished run, without segmenting again:
+    python scripts/microsam_batch.py run --data data --output output/refined --labels-from output/microsam
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ import math
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
@@ -44,6 +47,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tiling  # noqa: E402  (sibling module in this subproject, not a package)
 import clover  # noqa: E402
+import models  # noqa: E402  (shared fine-tuned models: names -> files)
 
 TIFF_EXTS = {".tif", ".tiff", ".btf"}
 OTHER_EXTS = {".czi", ".lif", ".nd2", ".oib", ".oif", ".oir", ".lsm", ".ims", ".vsi", ".ics",
@@ -63,7 +67,8 @@ IMAGE_COLUMNS = ["sample", "image", "cells", "tiles", "tiles_done", "core_px", "
                  "to_review", "segmented", "too_small", "too_large", "dim", "large_dim",
                  "cut_by_window", "seconds", "model", "engine", "file", "counted_at"]
 CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "mean_intensity",
-                "background", "contrast", "touches_window", "in_core", "kept", "reason", "status"]
+                "background", "contrast", "touches_window", "in_core", "kept", "reason", "status",
+                "outline", "check"]
 
 # What happens to each object: counted, sent to review in napari, or left out. Clusters (too
 # large but bright) and dim objects are reviewed by a person; debris (too small) is not, and
@@ -71,7 +76,7 @@ CELL_COLUMNS = ["cell", "x_px", "y_px", "area_px", "diameter_um", "mean_intensit
 # objects were dim polygons over background (median contrast 1.4, 44 um), not touching cells.
 STATUS = {"": "counted", "too_large": "review_cluster", "dim": "review_dim",
           "large_dim": "rejected_background", "too_small": "rejected_small",
-          "outside_core": "neighbour"}
+          "outside_core": "neighbour", "not_a_cell": "rejected_background"}
 REVIEW_STATUSES = ("review_cluster", "review_dim")
 # Version of the label TIFs. 2 = the whole padded window, every object, label value = the `cell`
 # column of the tile's cells CSV (version 1 held only the counted cells, cropped to the core).
@@ -81,7 +86,7 @@ LABELS_FORMAT = 2
 # values of these in one output folder (see `check_settings`).
 RESULT_SETTINGS = ("model", "engine", "channel", "tile_px", "margin_px", "downsample",
                    "min_diameter_um", "max_diameter_um", "min_contrast", "default_um_per_px",
-                   "norm_percentiles", "msam_tile", "msam_halo", "checkpoint",
+                   "norm_percentiles", "msam_tile", "msam_halo", "checkpoint", "refine",
                    "sampling", "field_um", "fields_per_petal", "field_min_tissue")
 SAMPLINGS = ("grid", "fields")
 FIELD_COUNT_COLUMNS = ["sample", "image", "field", "tile", "petal", "position", "region",
@@ -111,6 +116,8 @@ class Settings:
     norm_percentiles: tuple = (1.0, 99.8)  # contrast stretch, computed once per image
     msam_tile: int | None = None         # micro-SAM's own internal tiling; None = its default
     msam_halo: int | None = None
+    refine: bool = True                  # redraw ragged, merged and oversized outlines one by one, and
+                                         # count smooth filled cells up to 42 um (see refine.py)
     save_labels: bool = True             # write a label .tif per tile: every object, for review in napari
     save_overlays: bool = True           # write a .jpg per tile with the cells outlined
     # "grid": count the whole retina, tile by tile. "fields": count only sampling fields, 3 per
@@ -382,21 +389,27 @@ def measure(labels: np.ndarray, intensity: np.ndarray, background: np.ndarray | 
     return dict(ids=ids, area=area, cx=cx, cy=cy, mean=mean, bg=bg, touches=touches, compact=compact)
 
 
-def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
+def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings, outline: dict | None = None,
+             check: dict | None = None):
     """Decide which segmented objects this tile counts. Returns the per-cell table (as a list of
-    dicts) and a boolean `kept` array aligned with `m`."""
+    dicts) and a boolean `kept` array aligned with `m`. `outline` and `check` come from
+    `refine.refine`: an outline it vouches for may be larger than the size limit."""
+    outline, check = outline or {}, check or {}
     n = len(m["ids"])
     diam_um = 2 * np.sqrt(m["area"] / np.pi) * um_per_px
     contrast = m["mean"] / np.maximum(m["bg"], 1.0)
     rows, kept = [], np.zeros(n, bool)
     for i in range(n):
+        lid = int(m["ids"][i])
         px, py = tile.x0 + m["cx"][i], tile.y0 + m["cy"][i]
         in_core = tiling.tile_owns(tile, px, py)
         if not in_core:
             reason = "outside_core"
         elif diam_um[i] < s.min_diameter_um:
             reason = "too_small"
-        elif diam_um[i] > s.max_diameter_um:
+        elif check.get(lid) == "not a cell":
+            reason = "not_a_cell"
+        elif diam_um[i] > s.max_diameter_um and lid not in outline:
             reason = "large_dim" if contrast[i] < s.min_contrast else "too_large"
         elif contrast[i] < s.min_contrast:
             reason = "dim"
@@ -409,7 +422,8 @@ def classify(m: dict, tile: tiling.Tile, um_per_px: float, s: Settings):
                          background=round(float(m["bg"][i]), 1),
                          contrast=round(float(contrast[i]), 3),
                          touches_window=bool(m["touches"][i]), in_core=in_core, kept=kept[i],
-                         reason=reason, status=STATUS[reason]))
+                         reason=reason, status=STATUS[reason],
+                         outline=outline.get(lid, "auto"), check=check.get(lid, "")))
     return rows, kept
 
 
@@ -482,7 +496,7 @@ def load_segmenter(s: Settings) -> Callable[[np.ndarray], np.ndarray]:
             "micro-SAM (version 2 or newer) is not installed in this environment. Create it with "
             "`conda env create -f environment-microsam.yml` and choose the 'rbpms-microsam' kernel.") from e
     predictor, segmenter = get_predictor_and_segmenter(
-        model_type=s.model, checkpoint=s.checkpoint, device=s.device,
+        model_type=s.model, checkpoint=models.resolve(s.checkpoint), device=s.device,
         segmentation_mode=s.engine, is_tiled=s.msam_tile is not None and s.msam_tile > 0)
     tile_shape = None if s.msam_tile is None else (s.msam_tile, s.msam_tile)
     halo = None if s.msam_halo is None else (s.msam_halo, s.msam_halo)
@@ -495,10 +509,11 @@ def load_segmenter(s: Settings) -> Callable[[np.ndarray], np.ndarray]:
 
 
 def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | None,
-               s: Settings, segment: Callable[[np.ndarray], np.ndarray]):
+               s: Settings, segment: Callable[[np.ndarray], np.ndarray], prompt: Callable | None = None):
     """Segment one padded window and count the cells its core owns.
 
     Returns (tile_row, cells, gray8_core, kept_core_labels, rejected_core_labels, window_labels).
+    `prompt(image, points, is_cell)` is micro-SAM's click-to-segment, used when `s.refine`.
     `window_labels` covers the whole padded window and holds every object, numbered as the
     `cell` column of `cells`: this is what the label TIF saves and what review starts from."""
     t0 = time.time()
@@ -520,8 +535,19 @@ def count_tile(plane: np.ndarray, tile: tiling.Tile, bounds, um_per_px: float | 
     small = bin_image(gray, s.downsample)
     labels = unbin_labels(np.asarray(segment(small)), s.downsample, gray.shape)
     block = 3 * int(math.ceil(s.max_diameter_um / um))
-    m = measure(labels, win, background_map(win, block) if s.min_contrast > 1.0 else None)
+    bg = background_map(win, block) if s.min_contrast > 1.0 else None
+    m = measure(labels, win, bg)
     cells, kept = classify(m, tile, um, s)
+    if s.refine and prompt is not None:
+        import refine
+        # bright enough to be a cell, and whole in this window. Neighbours' cells too: a new outline can
+        # move a centroid across the core border, and both tiles must then agree on who owns it.
+        bright = m["mean"] / np.maximum(m["bg"], 1.0) >= s.min_contrast if bg is not None else m["area"] > 0
+        labels, outline, check = refine.refine(
+            gray, labels.astype(np.int64), m["ids"][bright & ~m["touches"]], um,
+            lambda pts, is_cell: prompt(gray, pts, is_cell), s.min_diameter_um, s.max_diameter_um)
+        m = measure(labels, win, bg)
+        cells, kept = classify(m, tile, um, s, outline, check)
     compact = m["compact"]
     keep_lut = np.concatenate([[0], np.where(kept, np.arange(1, len(kept) + 1), 0)]).astype(np.int32)
     reject_lut = np.concatenate([[0], np.where(~kept, np.arange(1, len(kept) + 1), 0)]).astype(np.int32)
@@ -549,14 +575,26 @@ def _core(tile: tiling.Tile, *arrays):
 
 
 # ---------------------------------------------------------------- ledgers
-def check_settings(output: Path, s: Settings, overwrite: bool = False) -> None:
-    """Refuse to add tiles counted with other settings to an output folder."""
+def _commit() -> str:
+    """The code version, for the run's record ("+" = with uncommitted changes), or ""."""
+    import subprocess
+    try:
+        git = lambda *a: subprocess.run(["git", "-C", str(SCRIPTS), *a], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+        return git("rev-parse", "--short", "HEAD") + ("+" if git("status", "--porcelain", "--", ".") else "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def check_settings(output: Path, s: Settings, overwrite: bool = False, **record) -> None:
+    """Refuse to add tiles counted with other settings to an output folder. `record` is kept in
+    run.json for people (where the images came from), not compared."""
     p = output / "counts" / "run.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     new = s.result_key()
     if p.exists() and not overwrite and tiling.read_csv_rows(output / "counts" / "tiles.csv"):
         old = json.loads(p.read_text(encoding="utf-8")).get("settings", {})
-        defaults = Settings().result_key()       # keys added later read as their default
+        defaults = Settings().result_key()       # keys added later read as their default,
+        defaults["refine"] = False               # except refine: runs made before 2026-12-16 had none
         diff = {k: (old.get(k, defaults.get(k)), new[k]) for k in new
                 if old.get(k, defaults.get(k)) != new[k]}
         if diff:
@@ -564,7 +602,7 @@ def check_settings(output: Path, s: Settings, overwrite: bool = False) -> None:
             raise ValueError(
                 f"{output} already holds tiles counted with other settings ({changes}). Choose a new "
                 "OUTPUT_FOLDER for the new settings, or run with overwrite=True to recount everything.")
-    p.write_text(json.dumps(dict(settings=new, updated_at=_now()), indent=1), encoding="utf-8")
+    p.write_text(json.dumps(dict(settings=new, updated_at=_now(), **record), indent=1), encoding="utf-8")
 
 
 def _now() -> str:
@@ -635,18 +673,25 @@ def fold_images(output, survey_rows: Sequence[dict] | None = None, s: Settings |
 # ---------------------------------------------------------------- the batch run
 def run(data, output, settings: Settings | None = None, animals=None, overwrite: bool = False,
         segment: Callable[[np.ndarray], np.ndarray] | None = None, limit_tiles: int | None = None,
-        progress: bool = True) -> list[dict]:
+        progress: bool = True, prompt: Callable | None = None, labels_from=None) -> list[dict]:
     """Count every tile of every image under `data` (or, with `settings.sampling = "fields"`,
     only the 12 sampling fields of each clover). Tiles already in `counts/tiles.csv` are skipped,
-    so this can be stopped and run again. `segment` replaces micro-SAM (for tests).
+    so this can be stopped and run again. `segment` and `prompt` replace micro-SAM (for tests).
+    `labels_from` is a finished run of the same images and tile size: its outlines are used instead of
+    segmenting again, so `refine` can be added to it.
 
     Returns the per-image rows of `counts/image_counts.csv`."""
     s = settings or Settings()
     if s.sampling not in SAMPLINGS:
         raise ValueError(f"sampling must be one of {SAMPLINGS}, not {s.sampling!r}")
     fields_mode = s.sampling == "fields"
+    given = segment is not None
     output = Path(output).expanduser().resolve()
-    check_settings(output, s, overwrite)
+    if s.checkpoint and models.is_version_name(s.checkpoint):
+        s = replace(s, checkpoint=models.pin(s.checkpoint))   # "current" -> its version, kept in run.json
+    check_settings(output, s, overwrite, data=str(Path(data).expanduser().resolve()), commit=_commit(),
+                   labels_from=str(Path(labels_from).expanduser().resolve()) if labels_from else None,
+                   **models.describe(s.checkpoint))
     tiles_csv = output / "counts" / "tiles.csv"
     if overwrite and tiles_csv.exists():
         tiles_csv.rename(tiles_csv.with_suffix(f".{datetime.now():%Y%m%d-%H%M%S}.bak"))
@@ -685,8 +730,11 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
         what = "fields" if fields_mode else "tiles"
         print(f"{sum(1 for r in rows if not r['problem'])} images, {total} {what} to count"
               f" ({len(done)} already done) -> {output}")
-    if total and segment is None:
+    if total and segment is None and labels_from is None:
         segment = load_segmenter(s)
+    if total and prompt is None and s.refine and (labels_from is not None or not given):
+        import refine
+        prompt = refine.ClickSegmenter(s.model, s.checkpoint, s.device)
 
     bar = _progress(total, progress)
     n = 0
@@ -714,7 +762,8 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
             if limit_tiles is not None and n >= limit_tiles:
                 break
             try:
-                row, cells, gray, kept_l, rej_l, all_l = count_tile(plane, t, bounds, um, s, segment)
+                seg = segment if labels_from is None else (lambda w, t=t: _old_labels(labels_from, t, w.shape))
+                row, cells, gray, kept_l, rej_l, all_l = count_tile(plane, t, bounds, um, s, seg, prompt)
             except Exception as e:                       # one bad tile must not stop the batch
                 _append_tile(tiles_csv, dict(sample=t.sample, image=t.image, tile=t.tile,
                                              counted_at=_now(), problem=f"{type(e).__name__}: {e}"))
@@ -734,6 +783,8 @@ def run(data, output, settings: Settings | None = None, animals=None, overwrite:
     out = fold_images(output, rows, s)
     if fields_mode:
         fold_fields(output)
+    import run_card
+    run_card.refresh(output)
     return out
 
 
@@ -834,6 +885,17 @@ def fold_fields(output, reviewed: dict | None = None) -> list[dict]:
     return out
 
 
+def _old_labels(run_dir, tile: tiling.Tile, shape) -> np.ndarray:
+    import tifffile
+    p = Path(run_dir) / "labels" / tile.sample / f"{tile.tile}.tif"
+    if not p.exists():
+        raise FileNotFoundError(f"{p}: the old run has no labels for this tile")
+    lab = tifffile.imread(p)
+    if lab.shape != tuple(shape):
+        raise ValueError(f"{p} is {lab.shape}, this tile is {tuple(shape)}: use the old run's tile size")
+    return lab
+
+
 def _progress(total: int, show: bool):
     if not show or not total:
         return lambda k, close=False: None
@@ -870,9 +932,13 @@ def pilot(data, settings: Settings | None = None, sample: str | None = None, ima
                              height_px=plane.shape[0])
     tiles = tiling.plan_tiles(img, s.tile_px, s.margin_for(um))
     best = max(tiles, key=lambda t: float(plane[t.core_y0:t.core_y1:4, t.core_x0:t.core_x1:4].mean()))
-    segment = segment or load_segmenter(s)
+    if segment is None:
+        segment = load_segmenter(s)
+        if s.refine:
+            import refine
+            segment.prompt = refine.ClickSegmenter(s.model, s.checkpoint, s.device)
     row, cells, gray, kept_l, rej_l, all_l = count_tile(
-        plane, best, normalize_bounds(plane, s.norm_percentiles), um, s, segment)
+        plane, best, normalize_bounds(plane, s.norm_percentiles), um, s, segment, getattr(segment, "prompt", None))
     return dict(tile=row, cells=cells, gray=gray, kept_labels=kept_l, rejected_labels=rej_l,
                 window_labels=all_l,
                 overlay=overlay_rgb(gray, kept_l, rej_l, max_px=4000), um_per_px=um, segment=segment)
@@ -917,6 +983,8 @@ def main(argv=None):
         q.add_argument("--fields-per-petal", dest="fields_per_petal", type=int,
                        default=Settings.fields_per_petal)
         q.add_argument("--layout", default=None, help="CSV of hand-placed clover centres / petal angles")
+        q.add_argument("--no-refine", action="store_true", help="keep micro-SAM's first outlines")
+        q.add_argument("--labels-from", default=None, help="refine this finished run instead of segmenting")
         q.add_argument("--overwrite", action="store_true")
         q.add_argument("--limit-tiles", type=int, default=None)
     a = p.parse_args(argv)
@@ -924,14 +992,16 @@ def main(argv=None):
                                                "tile_px", "margin_px", "downsample", "min_diameter_um",
                                                "min_contrast",
                                                "max_diameter_um", "default_um_per_px", "sampling",
-                                               "field_um", "fields_per_petal", "layout")})
+                                               "field_um", "fields_per_petal", "layout")},
+                 refine=not a.no_refine)
     if a.cmd == "survey":
         rows = survey(a.data, s, a.animals)
         for r in rows:
             print(f"{r['sample']:>12} {r['image']:<30} {r.get('width_px', '?')}x{r.get('height_px', '?')} "
                   f"tiles={r.get('tiles', 0)} um/px={r.get('um_per_px') or '-'} {r['problem']}")
     else:
-        rows = run(a.data, a.output, s, a.animals, a.overwrite, limit_tiles=a.limit_tiles)
+        rows = run(a.data, a.output, s, a.animals, a.overwrite, limit_tiles=a.limit_tiles,
+                   labels_from=a.labels_from)
         print(f"{len(rows)} images complete, {sum(r['cells'] for r in rows)} cells")
 
 
