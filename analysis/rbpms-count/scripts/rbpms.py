@@ -12,6 +12,7 @@ You can also run it from a terminal:
     python scripts/rbpms.py tile                        # write the tiles without counting
     python scripts/rbpms.py install-review-tool
     python scripts/rbpms.py status
+    python scripts/rbpms.py log --runs output-microsam       # tracking log, micro-SAM runs included
 """
 from __future__ import annotations
 
@@ -497,9 +498,92 @@ def _stage(images, counted, reviewed, analysed):
     return "7 done"
 
 
-def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, eyes=None):
+def find_microsam_runs(where=None, output=None) -> list:
+    """micro-SAM run folders (each holds `counts/run.json`) at or one level under each folder in `where`.
+
+    By default: `output/` and `output-microsam/` beside it (where `microsam_batch.py` writes runs), plus every
+    folder listed in the environment variable RBPMS_MICROSAM_RUNS (separated by `;` on Windows, `:` elsewhere),
+    for example the runs folder on CRSP."""
+    if where is None:
+        output = Path(output if output is not None else REPO / "output").expanduser()
+        where = [output, output.parent / "output-microsam"]
+        where += [Path(x) for x in os.environ.get("RBPMS_MICROSAM_RUNS", "").split(os.pathsep) if x.strip()]
+    elif isinstance(where, (str, Path)):
+        where = [where]
+    runs, seen = [], set()
+    for w in where:
+        w = Path(w).expanduser()
+        if not w.is_dir():
+            continue
+        for c in [w, *sorted(x for x in w.iterdir() if x.is_dir())]:
+            key = c.resolve()
+            if (c / "counts" / "run.json").exists() and key not in seen:
+                seen.add(key)
+                runs.append(c)
+    return runs
+
+
+def microsam_progress(runs) -> dict:
+    """{retina folder name: where its micro-SAM work stands} from the given run folders.
+
+    Per run and retina: images (readable source images), counted (images whose tiles are all done), queued and
+    reviewed tiles (napari or Fiji), and whether `review.py count` has been run since the last review. When a
+    retina is in several runs, the run with the most reviewed tiles is shown (the newest on a tie); `runs` says
+    how many runs hold it. Reads only the run's own tables: no images, no micro-SAM."""
+    import json
+    best, n_runs = {}, {}
+    for run in runs:
+        run = Path(run)
+        try:
+            info = json.loads((run / "counts" / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        when = str(info.get("updated_at", ""))
+        read = tiling.read_csv_rows
+        survey = [r for r in tiling.last_by(read(run / "counts" / "images.csv"), ("sample", "image"))
+                  if not tiling._text(r.get("problem"))]
+        images = tiling.last_by(read(run / "counts" / "image_counts.csv"), ("sample", "image"))
+        rdir = run / "review"
+        queue = tiling.last_by(read(rdir / "queue.csv"), ("code",))
+        done = {r.get("code") for r in read(rdir / "log.csv") + read(rdir / "fiji_log.csv")}
+        summarised = {r.get("code") for r in read(rdir / "reviewed_tiles.csv")}
+        samples = {r["sample"] for r in survey} | {r["sample"] for r in images} | {q["sample"] for q in queue}
+        for s in samples:
+            q = [x for x in queue if x["sample"] == s]
+            reviewed = [x["code"] for x in q if x["code"] in done]
+            counted = sum(1 for r in images if r["sample"] == s and tiling._as_int(r.get("tiles")) > 0
+                          and tiling._as_int(r.get("tiles_done")) >= tiling._as_int(r.get("tiles")))
+            p = dict(run=run.name, updated_at=when, counted=counted, queued=len(q), reviewed=len(reviewed),
+                     images=max(counted, len({r["image"] for r in survey if r["sample"] == s})),
+                     summarised=all(c in summarised for c in reviewed))
+            n_runs[s] = n_runs.get(s, 0) + 1
+            if s not in best or (p["reviewed"], when) >= (best[s]["reviewed"], best[s]["updated_at"]):
+                best[s] = p
+    for s, p in best.items():
+        p["runs"] = n_runs[s]
+    return best
+
+
+def _microsam_stage(images, counted, queued, reviewed, summarised):
+    if counted < images:
+        return f"3 counting ({counted} of {images})"
+    if queued == 0:
+        return "4 counted, review not queued"
+    if reviewed == 0:
+        return "4 counted, review not started"
+    if reviewed < queued:
+        return f"5 reviewing ({reviewed} of {queued} tiles)"
+    if not summarised:
+        return "6 reviewed, run review.py count"
+    return "7 done"
+
+
+def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, eyes=None,
+               microsam=None):
     """Write tracking/status.csv and tracking/STATUS.md from the animal list, the images folder and the results.
     eyes: None logs every eye; "L" logs only left eyes (and folders whose name has no L/R, marked "?").
+    microsam: micro-SAM run folders, or folders that hold them (None: see `find_microsam_runs`; [] for none).
+    A retina with a micro-SAM run is logged from that run; the others from the Fiji pipeline's results.
     Returns the status table."""
     import pandas as pd
     eye_filter = sorted({e.upper() for e in str(eyes).replace(",", " ").split()}) if eyes else None
@@ -521,7 +605,9 @@ def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, ey
     n_res = res.groupby("sample").size().to_dict() if res is not None else {}
 
     found = images_in(data, output)
-    retinas = set(found) | set(n_auto)
+    runs = find_microsam_runs(output=output) if microsam is None else find_microsam_runs(microsam)
+    ms = microsam_progress(runs)
+    retinas = set(found) | set(n_auto) | set(ms)
     by_key = {}
     for r in retinas:
         by_key.setdefault(parse_retina(r), []).append(r)
@@ -547,13 +633,27 @@ def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, ey
     for r in rows:
         f = r["folders"]
         r["images"] = sum(found.get(x, 0) for x in f)
-        r["counted"] = sum(n_auto.get(x, 0) for x in f)
-        r["reviewed"] = sum(n_man.get(x, 0) for x in f)
-        analysed = r["reviewed"] > 0 and sum(n_res.get(x, 0) for x in f) >= r["reviewed"]
-        r["stage"] = _stage(r["images"], r["counted"], r["reviewed"], analysed)
+        mf = [ms[x] for x in f if x in ms]
+        if mf:      # micro-SAM: reviewed and queued count tiles
+            r["pipeline"] = "micro-SAM"
+            r["images"] = max(r["images"], sum(p["images"] for p in mf))
+            r["counted"] = sum(p["counted"] for p in mf)
+            r["queued"] = sum(p["queued"] for p in mf)
+            r["reviewed"] = sum(p["reviewed"] for p in mf)
+            r["run"] = "; ".join(sorted({p["run"] + (f" (+{p['runs'] - 1} more)" if p["runs"] > 1 else "")
+                                         for p in mf}))
+            r["stage"] = _microsam_stage(r["images"], r["counted"], r["queued"], r["reviewed"],
+                                         all(p["summarised"] for p in mf))
+        else:       # Fiji pipeline: reviewed counts whole images
+            r["pipeline"] = "Fiji" if any(x in n_auto for x in f) else ""
+            r["counted"] = sum(n_auto.get(x, 0) for x in f)
+            r["reviewed"] = sum(n_man.get(x, 0) for x in f)
+            r["queued"], r["run"] = "", ""
+            analysed = r["reviewed"] > 0 and sum(n_res.get(x, 0) for x in f) >= r["reviewed"]
+            r["stage"] = _stage(r["images"], r["counted"], r["reviewed"], analysed)
         r["folders"] = "; ".join(sorted(f))
-    st = pd.DataFrame(rows, columns=["animal", "eye", "priority", "requested", "stage", "images", "counted",
-                                     "reviewed", "folders", "notes"])
+    st = pd.DataFrame(rows, columns=["animal", "eye", "priority", "requested", "stage", "pipeline", "images",
+                                     "counted", "queued", "reviewed", "run", "folders", "notes"])
     if eye_filter:
         st = st[st["eye"].isin(eye_filter + ["?"])]
     st["_listed"] = st["priority"].ne("") | st["requested"].ne("")
@@ -563,7 +663,8 @@ def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, ey
     st.to_csv(tracking / "status.csv", index=False)
 
     def md_table(df):
-        cols = ["animal", "eye", "priority", "stage", "images", "counted", "reviewed", "folders", "notes"]
+        cols = ["animal", "eye", "priority", "stage", "pipeline", "images", "counted", "queued", "reviewed", "run",
+                "folders", "notes"]
         out = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
         for r in df[cols].itertuples(index=False):
             out.append("| " + " | ".join(str(v)[2:] if c == "stage" else str(v) for c, v in zip(cols, r)) + " |")
@@ -580,7 +681,11 @@ def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, ey
           "(or `python scripts/rbpms.py log`).",
           "",
           "One row per retina (animal + eye). An eye with no images in the images folder is **not mounted** yet. "
-          "`images` and `counted` are whole images, not tiles.",
+          "`images` and `counted` are whole images, not tiles. For `micro-SAM` rows, `queued` and `reviewed` are "
+          "review tiles and `run` is the run folder (its `RUN.md` has the details); for `Fiji` rows, `reviewed` "
+          "is whole images.",
+          "",
+          f"micro-SAM runs read: {len(runs)}" + (f" ({', '.join(r.name for r in runs)})." if runs else "."),
           "",
           *([f"Only {' and '.join({'L': 'left', 'R': 'right'}.get(e, e) for e in eye_filter)} eyes are shown "
              "(plus folders whose name has no L/R, marked `?`).", ""] if eye_filter else []),
@@ -590,9 +695,10 @@ def update_log(data=REPO / "data", output=REPO / "output", tracking=TRACKING, ey
           "",
           md_table(listed) if len(listed) else "",
           "",
-          f"## Other retinas in the images folder ({len(others)})",
+          f"## Other retinas ({len(others)})",
           "",
-          "Not on the list in `tracking/animals.csv`. Full details are in `tracking/status.csv`.",
+          "In the images folder or a micro-SAM run, but not on the list in `tracking/animals.csv`. "
+          "Full details are in `tracking/status.csv`.",
           "",
           stage_counts(others) if len(others) else "None.",
           ""]
@@ -647,10 +753,13 @@ def main():
     lg.add_argument("--data", default=str(REPO / "data"))
     lg.add_argument("--output", default=str(REPO / "output"))
     lg.add_argument("--eyes", default=None, help='only these eyes, e.g. "L"')
+    lg.add_argument("--runs", nargs="*", default=None,
+                    help="micro-SAM run folders, or folders that hold them (default: output/, output-microsam/ "
+                         "and RBPMS_MICROSAM_RUNS)")
     a = ap.parse_args()
 
     if a.cmd == "log":
-        update_log(a.data, a.output, eyes=a.eyes)
+        update_log(a.data, a.output, eyes=a.eyes, microsam=a.runs)
         print((TRACKING / "STATUS.md").read_text(encoding="utf-8"))
     if a.cmd in ("count", "inspect", "tile"):
         settings = {k: getattr(a, k) for k in DEFAULT_SETTINGS}

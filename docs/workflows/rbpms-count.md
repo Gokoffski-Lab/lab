@@ -130,6 +130,11 @@ in the folder so older counts can be reproduced; its steps are at the end of thi
 The per-animal log is **not** stored in git (the repo is public). Keep it in a shared folder on CRSP and point the
 notebook at it with `RBPMS_TRACKING`.
 
+`python scripts/rbpms.py log --runs <runs folder>` adds micro-SAM runs to it: each retina gets its stage from its run
+(images counted, review tiles queued and reviewed, `review.py count` run), with the run with the most reviewed tiles
+shown when a retina is in several. Without `--runs` it reads `output/`, `output-microsam/` and `RBPMS_MICROSAM_RUNS`.
+Per-run detail stays in `RUN.md`; `run_card.py <runs> --index RUNS.md` lists all runs.
+
 ## Retired: Fiji pipeline
 `rbpms_count.ipynb` (environment `environment.yml`, Fiji with the `RBPMS-Count` update site):
 1. **Inspect** (`python scripts/rbpms.py inspect`): Bio-Formats survey into `output/counts/images.csv`.
