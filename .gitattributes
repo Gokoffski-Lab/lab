@@ -5,3 +5,5 @@
 *.sh  text eol=lf
 *.bat text eol=crlf
 *.ijm text eol=lf
+# Pixi lock file: generated, never merge by hand (run `pixi lock` instead)
+pixi.lock merge=binary linguist-language=YAML linguist-generated=true

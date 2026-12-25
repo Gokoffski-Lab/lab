@@ -1,0 +1,107 @@
+# One install file for the lab's analysis tools (Pixi: https://pixi.sh).
+#
+# Each tool gets its own environment, solved on its own, so micro-SAM's PyTorch never shares an
+# environment with the Sholl tools and an upgrade in one tool can't change another
+# (docs/decisions/0006-pixi-environments.md). Everything is pinned in pixi.lock.
+#
+#   pixi run review <run or review folder> --reviewer <initials>   napari review (rbpms-count)
+#   pixi run fiji-setup                                             Fiji + SNT, once per computer
+#   pixi run fiji                                                   open that Fiji
+#   pixi run trace <stack.tif> -c <config.yaml> -o <results>        automatic tracing (rgc-skel)
+#   pixi run fetch-model                                            micro-SAM model, before going offline
+#   pixi task list                                                  every task, with its environment
+#
+# Only the environment a task needs is downloaded, the first time that task runs.
+# Paths you pass to a task are read from the folder you ran pixi in.
+
+[workspace]
+name = "gokoffski-lab"
+description = "Gokoffski lab analysis tools: rbpms-count review, Fiji/SNT tracing, rgc-skel"
+channels = ["conda-forge"]
+# osx-arm64: Apple-chip Macs; win-64: lab Windows PCs; linux-64: HPC3 and Linux desktops.
+# Intel Macs (osx-64) are left out: conda-forge has no current PyTorch for them.
+platforms = ["osx-arm64", "win-64", "linux-64"]
+requires-pixi = ">=0.50"
+
+# ---------------------------------------------------------------------------------------------
+# rbpms-count review in napari (analysis/rbpms-count). Same packages as environment-microsam.yml.
+# ---------------------------------------------------------------------------------------------
+[feature.napari.dependencies]
+python = "3.12.*"
+micro_sam = ">=2"        # Segment Anything for Microscopy 2, with its napari plugin; brings PyTorch (CPU)
+napari = ">=0.5"         # review window; brings Qt
+magicgui = "*"
+scikit-image = "*"
+scipy = "*"
+h5py = "*"               # Imaris .ims files (compare_imaris.py)
+numpy = "*"
+tifffile = "*"
+pandas = ">=2.0"
+matplotlib = ">=3.7"
+tqdm = "*"
+ipykernel = "*"          # lets VS Code / Jupyter run microsam_count.ipynb in this environment
+
+[feature.napari.pypi-dependencies]
+# .czi / .nd2 / .lif readers; not needed for TIFFs
+bioio = "*"
+bioio-czi = "*"
+bioio-nd2 = "*"
+bioio-lif = "*"
+
+[feature.napari.tasks]
+review = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/analysis/rbpms-count/scripts/review_napari.py"', description = "Review micro-SAM tiles in napari: pixi run review <run or review folder> --reviewer <initials>" }
+mark-clover = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/analysis/rbpms-count/scripts/mark_clover.py"', description = "Mark optic nerve head and petal tips: pixi run mark-clover <images> --field-um 1000 --who <initials>" }
+review-queue = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/analysis/rbpms-count/scripts/review.py"', description = "Queue, merge, count and check reviews: pixi run review-queue status <run>" }
+fetch-model = { cmd = "python -c \"from micro_sam.v2.util import get_sam2_model; get_sam2_model(model_type='hvit_b_cells', device='cpu'); print('micro-SAM model ready')\"", description = "Download the micro-SAM model now (otherwise it downloads at the first Shift-R)" }
+test-rbpms = { cmd = "python -m unittest discover -s tests", cwd = "analysis/rbpms-count", description = "rbpms-count tests" }
+
+# ---------------------------------------------------------------------------------------------
+# Fiji + SNT for hand tracing and SNT scripts (analysis/sholl). Fiji is not a conda package, so this
+# environment only holds Python for shared/fiji/fiji_app.py, which installs the official Fiji and
+# subscribes it to the Neuroanatomy (SNT) update site.
+# ---------------------------------------------------------------------------------------------
+[feature.fiji.dependencies]
+python = "3.12.*"
+
+[feature.fiji.tasks]
+fiji-setup = { cmd = 'python "$PIXI_PROJECT_ROOT/shared/fiji/fiji_app.py" setup', description = "Install Fiji with SNT and the lab's Fiji scripts (once; run again to update)" }
+fiji = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/shared/fiji/fiji_app.py" run', description = "Open Fiji (after fiji-setup)" }
+fiji-script = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/shared/fiji/fiji_app.py" script', description = "Run a Fiji script headless: pixi run fiji-script <script.groovy> \"key='value',...\"" }
+preprocess = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/shared/fiji/fiji_app.py" script "$PIXI_PROJECT_ROOT/analysis/sholl/fiji/preprocess.groovy"', description = "Sholl preprocessing (rolling ball, CLAHE, Tubeness, hysteresis) headless in Fiji" }
+
+# ---------------------------------------------------------------------------------------------
+# rgc-skel: automatic dendrite skeletons and Sholl (analysis/sholl/rgc-skel), plus the napari
+# scribble tool. No PyTorch: Cellpose stays out (somata come from rgcskel's own detector).
+# ---------------------------------------------------------------------------------------------
+[feature.skel.dependencies]
+python = "3.12.*"
+numpy = "*"
+scipy = "*"
+scikit-image = "*"
+tifffile = "*"
+pyyaml = "*"
+pandas = "*"
+matplotlib = "*"
+h5py = "*"               # .ims input
+zarr = ">=3,<3.2"
+napari = ">=0.5"         # scripts/label_napari.py
+pytest = "*"
+
+[feature.skel.pypi-dependencies]
+rgc-skel = { path = "analysis/sholl/rgc-skel", editable = true }
+connected-components-3d = "*"
+kimimaro = ">=5"
+e-cut = ">=0.2"
+pulp = "<3"              # E-Cut 0.2 passes LpVariable bounds positionally; PuLP 3+ rejects that
+navis = ">=1.8"
+
+[feature.skel.tasks]
+trace = { cmd = 'cd "$INIT_CWD" && rgcskel run', description = "Automatic skeletons + Sholl: pixi run trace <stack.tif or folder> -c <config.yaml> -o <results>" }
+rgcskel = { cmd = 'cd "$INIT_CWD" && rgcskel', description = "Any rgcskel command: pixi run rgcskel convert|somata|tasks|run-task|collect|cut ..." }
+scribble = { cmd = 'cd "$INIT_CWD" && python "$PIXI_PROJECT_ROOT/analysis/sholl/rgc-skel/scripts/label_napari.py"', description = "Paint not-dendrite scribbles in napari: pixi run scribble <box>.tif" }
+test-skel = { cmd = "pytest -q tests/", cwd = "analysis/sholl/rgc-skel", description = "rgc-skel synthetic end-to-end test" }
+
+[environments]
+review = { features = ["napari"], no-default-feature = true }
+fiji = { features = ["fiji"], no-default-feature = true }
+skel = { features = ["skel"], no-default-feature = true }

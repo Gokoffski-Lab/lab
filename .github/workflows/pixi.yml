@@ -1,0 +1,51 @@
+name: pixi environments
+
+# Checks that pixi.lock matches pixi.toml, then installs every environment exactly as locked and runs
+# its tests on the platforms labellers use (Apple-chip Mac, Windows) and on Linux.
+
+on:
+  push:
+    branches: [main]
+    paths: ["pixi.toml", "pixi.lock", "shared/fiji/**", ".github/workflows/pixi.yml"]
+  pull_request:
+    paths: ["pixi.toml", "pixi.lock", "shared/fiji/**", ".github/workflows/pixi.yml"]
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.9.6
+        with:
+          run-install: false
+      - run: pixi lock --check
+
+  envs:
+    needs: lock
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest, ubuntu-latest]
+        env:
+          - { name: review, test: test-rbpms }
+          - { name: skel, test: test-skel }
+          - { name: fiji, test: "" }
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.9.6
+        with:
+          environments: ${{ matrix.env.name }}
+          locked: true
+          cache: true
+      - name: Import check
+        if: matrix.env.name == 'review'
+        run: pixi run -e review python -c "import micro_sam, torch, napari, bioio; print(torch.__version__, napari.__version__)"
+      - name: Fiji helper starts
+        if: matrix.env.name == 'fiji'
+        run: pixi run -e fiji python shared/fiji/fiji_app.py --help
+      - name: Tests
+        if: matrix.env.test != ''
+        run: pixi run ${{ matrix.env.test }}
