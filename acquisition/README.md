@@ -11,4 +11,6 @@ Code that runs **at the rig**: it records, presents stimuli, or exports straight
 | [`ephys/`](ephys/) | Plexon `.pl2` → `.mat` conversion (summaries still missing) | MATLAB | ✅ partial |
 | [`erg/`](erg/) | Diagnosys Celeris/Espion export + marker-table parsing | Python | ⏳ to build |
 
+Testing both behavior-video apps on the acquisition PC, step by step: [`TESTING.md`](TESTING.md).
+
 Analysis that runs on already-recorded data goes in [`../analysis/`](../analysis/).
