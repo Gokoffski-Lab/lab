@@ -23,7 +23,7 @@ from capture.writer import WriterThread
 from app.config import AppConfig
 from behavior_schema.timestamps import write_timestamps_csv
 from behavior_schema.trials import TrialRecord, write_trials_csv
-from storage.naming import trial_timestamps_filename, trial_video_filename
+from storage.naming import MAX_TRIALS_PER_SESSION, trial_timestamps_filename, trial_video_filename
 from storage.trial_record import build_trial_record
 
 logger = logging.getLogger(__name__)
@@ -114,6 +114,12 @@ class RecordingSessionController:
     # -- trial control --
 
     def toggle_trial(self) -> TrialToggleAction:
+        if (
+            self._state_machine.phase is TrialPhase.IDLE
+            and self._state_machine.current_trial_number >= MAX_TRIALS_PER_SESSION
+        ):
+            logger.warning("trial limit (%d) reached; not starting another trial", MAX_TRIALS_PER_SESSION)
+            return TrialToggleAction.REFUSED_MAX_TRIALS
         result = self._state_machine.request_toggle()
         if result.action is TrialToggleAction.STARTED:
             self._start_recording(result.trial_number)
@@ -163,32 +169,27 @@ class RecordingSessionController:
         self._trial_records.pop(trial_number, None)
         self._flags.pop(trial_number, None)
         self._notes.pop(trial_number, None)
-        wall_start = self._trial_wall_start.pop(trial_number, None)
+        self._trial_wall_start.pop(trial_number, None)
 
-        if wall_start is not None:
-            for rig in self._rigs:
-                video_name = self._video_filename(rig, wall_start, trial_number)
-                timestamps_name = self._timestamps_filename(rig, wall_start, trial_number)
-                (self._session_dir / video_name).unlink(missing_ok=True)
-                (self._session_dir / timestamps_name).unlink(missing_ok=True)
+        for rig in self._rigs:
+            (self._session_dir / self._video_filename(rig, trial_number)).unlink(missing_ok=True)
+            (self._session_dir / self._timestamps_filename(rig, trial_number)).unlink(missing_ok=True)
 
         self._persist_trials_csv()
         return trial_number
 
     # -- internals --
 
-    def _video_filename(self, rig: CameraRig, wall_start: datetime, trial_number: int) -> str:
+    def _video_filename(self, rig: CameraRig, trial_number: int) -> str:
         return trial_video_filename(
-            self._animal_id, self._project_name, self._date, self._initials,
-            wall_start, trial_number, view=rig.view_name,
-            include_view_token=self._config.storage.filename_include_view_token,
+            self._animal_id, self._date, trial_number, self._config.storage.modality,
+            view=rig.view_name, include_view_token=self._config.storage.filename_include_view_token,
         )
 
-    def _timestamps_filename(self, rig: CameraRig, wall_start: datetime, trial_number: int) -> str:
+    def _timestamps_filename(self, rig: CameraRig, trial_number: int) -> str:
         return trial_timestamps_filename(
-            self._animal_id, self._project_name, self._date, self._initials,
-            wall_start, trial_number, view=rig.view_name,
-            include_view_token=self._config.storage.filename_include_view_token,
+            self._animal_id, self._date, trial_number, self._config.storage.modality,
+            view=rig.view_name, include_view_token=self._config.storage.filename_include_view_token,
         )
 
     def _start_recording(self, trial_number: int) -> None:
@@ -201,7 +202,7 @@ class RecordingSessionController:
             queue = BoundedFrameQueue(maxsize=self._config.capture.queue_maxsize)
             writer = WriterThread(
                 frame_queue=queue,
-                output_path=self._session_dir / self._video_filename(rig, wall_start, trial_number),
+                output_path=self._session_dir / self._video_filename(rig, trial_number),
                 width=self._config.capture.width,
                 height=self._config.capture.height,
                 fps=self._config.capture.fps,
@@ -242,7 +243,7 @@ class RecordingSessionController:
                 errors.append(exc)
 
             write_timestamps_csv(
-                self._session_dir / self._timestamps_filename(rig, wall_start, trial_number),
+                self._session_dir / self._timestamps_filename(rig, trial_number),
                 rig.writer.timestamp_rows,
             )
 

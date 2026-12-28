@@ -78,7 +78,8 @@ class MainWindow(QMainWindow):
         ]
 
         root = Path(config.storage.session_root)
-        self.setup_screen = SessionSetupScreen(config.metadata, known_animal_ids(root), self._run_preflight)
+        ids = sorted({i for p in config.metadata.projects for i in known_animal_ids(root, p)})
+        self.setup_screen = SessionSetupScreen(config.metadata, ids, self._run_preflight)
         self.setup_screen.session_started.connect(self._on_session_started)
 
         self.stack = QStackedWidget()
@@ -144,11 +145,7 @@ class MainWindow(QMainWindow):
             return
         try:
             session_dir = create_session_directory(
-                Path(cfg.storage.session_root),
-                result.animal_id,
-                result.project_name,
-                result.date,
-                result.experimenter_initials,
+                Path(cfg.storage.session_root), result.project_name, result.animal_id, result.date
             )
         except OSError as exc:
             self._stop_cameras()

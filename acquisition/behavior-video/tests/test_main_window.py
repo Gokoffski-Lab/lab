@@ -54,7 +54,7 @@ def test_mock_app_runs_a_full_session(qapp, tmp_path):
         assert setup.is_locked
         controller = window.session_controller
         session_dir = controller.session_dir
-        assert session_dir.parent == tmp_path
+        assert session_dir == tmp_path / "pdct-pilot" / f"sub-R000_ses-{setup.date_label.text()}"
 
         meta = SessionMetadata.read_json(session_dir / "session_metadata.json")
         assert [c.serial for c in meta.cameras] == [c.serial for c in config.cameras]

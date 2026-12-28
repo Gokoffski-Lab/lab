@@ -45,6 +45,19 @@ with `python -m app` (`--mock` for no camera), and the pipeline from `analysis/b
 
 `trials.csv` `achieved_fps` counts only frames recorded after the start keypress (pre-roll excluded).
 
+Files follow the [lab naming convention](../sops/file-naming.md), one folder per animal, project and day:
+
+```
+sessions/pdct-pilot/sub-R042_ses-20261228/
+    session_metadata.json  trials.csv  acquisition.log
+    sub-R042_ses-20261228_run-01_video.mp4
+    sub-R042_ses-20261228_run-01_video.timestamps.csv
+```
+
+`run-NN` is the trial number (at most 99 trials per session). Initials are recorded in `session_metadata.json`,
+not in names. Animal IDs are letters and digits only. The analysis manifest reads these sessions and older ones
+named `..._tNNN.mp4`.
+
 ### Or run the analysis pipeline in Docker
 The pipeline also ships as a container image (`cpu` for everything but DeepLabCut, `gpu` with PyTorch
 CUDA 12.8 + DeepLabCut 3), which is the easiest way to get the GPU environment right and the way to run it on

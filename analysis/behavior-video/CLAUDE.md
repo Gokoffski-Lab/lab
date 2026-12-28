@@ -118,7 +118,10 @@ Do not violate these. If a request seems to require breaking one, stop and ask.
 Each stage: pure function of (inputs, config) → artifacts + provenance sidecar.
 
 ### 0 · `build_manifest`
-- **In:** archive session directories
+- **In:** archive session directories: any folder with a `session_metadata.json`, directly under
+  the archive root or one level down (`<root>/<project>/sub-<id>_ses-<date>/`, the current acquisition layout)
+- **Finds trial files** by labnaming `run-NN` (view from `stim-<view>` if present, timestamps
+  `*.timestamps.csv`), or for older sessions by the `t<NNN>` token (`*_timestamps.csv`)
 - **Reads:** `session_metadata.json`, `trials.csv` from each session
 - **Out:** `manifest.parquet` — one row per **trial × view**
 - **Key columns:** `trial_uid` (stable deterministic string), `animal_id`,

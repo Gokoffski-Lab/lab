@@ -77,7 +77,7 @@ def test_full_trial_lifecycle_writes_video_timestamps_and_trials_csv(tmp_path):
 
         assert (tmp_path / "trials.csv").exists()
         mp4_files = list(tmp_path.glob("*.mp4"))
-        ts_files = list(tmp_path.glob("*_timestamps.csv"))
+        ts_files = list(tmp_path.glob("*.timestamps.csv"))
         assert len(mp4_files) == 1
         assert len(ts_files) == 1
         assert mp4_files[0].stat().st_size > 0
@@ -212,5 +212,18 @@ def test_dropped_frame_count_aggregates_across_cameras(tmp_path):
         time.sleep(0.3)
         controller.toggle_trial()
         assert controller.dropped_frame_count >= 0  # aggregated, not per-camera-only
+    finally:
+        _teardown(rigs)
+
+
+def test_trial_limit_refuses_trial_100(tmp_path):
+    from storage.naming import MAX_TRIALS_PER_SESSION
+
+    controller, rigs = _make_controller(tmp_path)
+    try:
+        controller._state_machine._trial_number = MAX_TRIALS_PER_SESSION  # as if 99 trials were recorded
+        assert controller.toggle_trial() is TrialToggleAction.REFUSED_MAX_TRIALS
+        assert controller.phase is TrialPhase.IDLE
+        assert not list(tmp_path.glob("*.mp4"))
     finally:
         _teardown(rigs)

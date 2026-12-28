@@ -29,7 +29,7 @@ Status as of 2026-12-28 (after PRs #13 and #18).
 
 **Rat app:**
 1. **Review and merge PR #18**, which makes the app launchable.
-2. **Decide on file names.** The rat app names files `<animal>_<project>_<date>_<initials>_<HHMM>_tNNN.mp4`, with your initials in the name. The lab rule is that names are built with the shared `labnaming` helper and never contain initials. Changing this also changes what the analysis side reads, so it needs your decision.
+2. **File names (decided: lab naming).** The rat app now names files with `labnaming`, e.g. `pdct-pilot/sub-R042_ses-20261228/sub-R042_ses-20261228_run-01_video.mp4`, with no initials. The analysis manifest reads both these and older `..._tNNN.mp4` sessions.
 3. Real-camera test: section 3.9.
 
 **Ferret 3-camera app:**

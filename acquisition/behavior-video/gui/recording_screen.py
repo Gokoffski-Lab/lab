@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QSi
 
 from capture.frame import Frame
 from capture.recording_session import RecordingSessionController
-from capture.trial_state_machine import TrialPhase
+from capture.trial_state_machine import TrialPhase, TrialToggleAction
 from paradigms.paradigm import ReasonCode
 
 logger = logging.getLogger(__name__)
@@ -137,9 +137,15 @@ class RecordingScreen(QWidget):
 
     def _toggle_trial(self) -> None:
         try:
-            self._controller.toggle_trial()
+            action = self._controller.toggle_trial()
         except Exception as exc:  # noqa: BLE001 -- show it; never swallow silently
             self._show_error(exc)
+            self._refresh()
+            return
+        if action is TrialToggleAction.REFUSED_MAX_TRIALS:
+            self.message_label.setText("Trial limit for this session reached (99); start a new session.")
+        else:
+            self.message_label.setText(self._error_text)
         self._refresh()
 
     def _discard_last(self) -> None:

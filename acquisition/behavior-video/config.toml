@@ -60,7 +60,8 @@ other_invalid = "Generic; reason assigned later"
 [metadata]
 projects = ["pdct-pilot"]
 experimenter_initials = ["WL"]
-animal_id_regex = "^[A-Za-z0-9_-]+$"
+# Letters/digits only: the ID goes into file names as labnaming `sub-<id>`.
+animal_id_regex = "^[A-Za-z0-9]+$"
 
 [storage]
 session_root = "./sessions"
@@ -69,6 +70,8 @@ min_free_gb = 20
 # added -- DLC flattens folder structure on import so filenames must stand
 # alone (see CLAUDE.md "Files and naming").
 filename_include_view_token = false
+# labnaming modality for trial files (must be in shared/vocab.json).
+modality = "video"
 
 [staging]
 # Generic mounted path / rsync / robocopy target -- never institution-specific.
