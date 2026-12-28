@@ -95,3 +95,11 @@ def trial_timestamps_filename(
         animal_id, project_name, date, initials, trial_start, trial_number, view, include_view_token
     )
     return f"{base}_timestamps.csv"
+
+
+def known_animal_ids(session_root: Path) -> list[str]:
+    """Animal IDs that already have a session folder, for autocomplete."""
+    root = Path(session_root)
+    if not root.is_dir():
+        return []
+    return sorted({p.name.split("_", 1)[0] for p in root.iterdir() if p.is_dir() and "_" in p.name})

@@ -236,12 +236,15 @@ essential, not a convenience.
 ## Preflight checks
 
 Camera detected · `UserSet1` loaded and verified · FFmpeg available · free disk
-above threshold. Block recording and show a clear message on any failure.
+above threshold, for **every** camera. Block recording and show a clear message on any failure.
+Cameras are started before the session folder is created, all or nothing. The writer
+rejects frames whose size differs from `[capture]` width × height; trial errors show
+in red on the recording screen.
 
 ## Project structure
 
 ```
-app/           entry point (`python -m app`) and config loading
+app/           entry point (`python -m app`), config loading, camera factory, main window
 gui/           PySide6 screens and widgets
 capture/       CameraBackend, capture threads, ring buffer, writer
 paradigms/     Paradigm ABC + PDCTParadigm
@@ -284,6 +287,8 @@ python -m pytest -q
 
 Built and tested with the mock camera: capture pipeline, trial state machine,
 metadata/naming, session setup, recording and review screens, storage and staging.
+`app/main_window.py` wires the screens together (setup → recording → review), so
+`python -m app` runs the full session; `tests/test_main_window.py` drives it end to end.
 `BaslerCamera` (pypylon) is implemented and tested on pylon's camera emulator
 (`PYLON_CAMEMU`); run the hardware checklist in `BASLER_PLAN.md` on the rig.
 `SpinnakerCamera` is a scaffold (`NotImplementedError` bodies) until it can be

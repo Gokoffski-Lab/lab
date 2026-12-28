@@ -126,6 +126,13 @@ class WriterThread(threading.Thread):
             self._shutdown_process()
 
     def _write_frame(self, frame: Frame) -> None:
+        if frame.image.shape[:2] != (self._height, self._width):
+            # FFmpeg would read wrong-sized bytes as scrambled video with no
+            # error, so stop this trial's video loudly instead.
+            raise WriterError(
+                f"frame is {frame.image.shape[1]}x{frame.image.shape[0]} but the writer expects "
+                f"{self._width}x{self._height} ({self._output_path.name})"
+            )
         index = len(self._timestamp_rows)
         self._process.stdin.write(frame.image.tobytes())  # type: ignore[union-attr]
         self._timestamp_rows.append(
