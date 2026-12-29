@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]   # macos-latest is Apple-chip (arm64)
         env:
           - { name: review, test: test-rbpms }
           - { name: skel, test: test-skel }
