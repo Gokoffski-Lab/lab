@@ -11,7 +11,7 @@ The videos are analysed by [`analysis/behavior-video/`](../../analysis/behavior-
 ## Layout
 ```
 behavior-video/
-├── app/          entry point: python -m app
+├── app/          entry point (python -m app), config, camera factory, main window
 ├── gui/          PySide6 screens (session setup, recording, review)
 ├── capture/      CameraBackend (mock, Basler, Spinnaker), capture threads, pre-roll buffer, writer
 ├── paradigms/    Paradigm ABC + PDCT

@@ -122,7 +122,7 @@ from several feet away with an animal in hand.
 
 | Field | Type | Notes |
 |---|---|---|
-| `animal_id` | text | Regex-validated; autocompletes from prior IDs in this project |
+| `animal_id` | text | Regex-validated (letters/digits: it becomes labnaming `sub-`); autocompletes from prior IDs in the configured projects |
 | `project_name` | dropdown | From config. Not free text. |
 | `date` | auto | ISO `YYYYMMDD` |
 | `experimenter_initials` | dropdown | From config |
@@ -183,20 +183,27 @@ onset is never clipped by reaction time. ~55 MB per camera per 2 s at 720p Mono8
 ## Files and naming
 
 ```
-<session_root>/<animal_id>_<project_name>_<date>_<initials>/
+<session_root>/<project_name>/sub-<animal_id>_ses-<YYYYMMDD>/
     session_metadata.json
     trials.csv
-    <animal_id>_<project_name>_<date>_<initials>_<HHMM>_t001.mp4
-    <animal_id>_<project_name>_<date>_<initials>_<HHMM>_t001_timestamps.csv
+    acquisition.log
+    sub-R042_ses-20261228_run-01_video.mp4
+    sub-R042_ses-20261228_run-01_video.timestamps.csv
     ...
 ```
 
-- `<HHMM>` = trial start time. `t<NNN>` = zero-padded trial number, which alone
-  guarantees uniqueness; HHMM is informational and disambiguates repeat sessions
-  on the same animal same day.
-- Optional `<view>` token, config-toggleable, **default off**. Enable when more
-  cameras are added — DLC flattens folder structure on import, so filenames must
-  stand alone.
+- Built only through `labnaming.build_filename` (`storage/naming.py`); repo hard rule.
+  Experimenter initials are in `session_metadata.json`, **never in names**.
+- `run-NN` = trial number (two digits), so a session holds at most 99 trials; a 100th
+  start is refused with an on-screen message. `modality` is `[storage] modality` (`video`).
+- Animal IDs and camera names are letters/digits only (labnaming labels); config enforces it.
+- Optional view token, config-toggleable, **default off**. It goes in labnaming's
+  `stim-` slot (`..._stim-lateral_run-01_video.mp4`), a stopgap until labnaming has a
+  view field (same as `behavior-video-3cam`). Enable when more cameras are added — DLC
+  flattens folder structure on import, so filenames must stand alone.
+- One session folder per animal per project per day; a second session the same day is
+  refused (the folder exists).
+- Staging copies to `<staging>/<project_name>/<session>`.
 - Never overwrite an existing session directory.
 - `trials.csv` exports the trial table so downstream analysis filters the
   training-frame pool on flags without parsing JSON. Valid/invalid must be
@@ -236,12 +243,15 @@ essential, not a convenience.
 ## Preflight checks
 
 Camera detected · `UserSet1` loaded and verified · FFmpeg available · free disk
-above threshold. Block recording and show a clear message on any failure.
+above threshold, for **every** camera. Block recording and show a clear message on any failure.
+Cameras are started before the session folder is created, all or nothing. The writer
+rejects frames whose size differs from `[capture]` width × height; trial errors show
+in red on the recording screen.
 
 ## Project structure
 
 ```
-app/           entry point (`python -m app`) and config loading
+app/           entry point (`python -m app`), config loading, camera factory, main window
 gui/           PySide6 screens and widgets
 capture/       CameraBackend, capture threads, ring buffer, writer
 paradigms/     Paradigm ABC + PDCTParadigm
@@ -284,6 +294,8 @@ python -m pytest -q
 
 Built and tested with the mock camera: capture pipeline, trial state machine,
 metadata/naming, session setup, recording and review screens, storage and staging.
+`app/main_window.py` wires the screens together (setup → recording → review), so
+`python -m app` runs the full session; `tests/test_main_window.py` drives it end to end.
 `BaslerCamera` (pypylon) is implemented and tested on pylon's camera emulator
 (`PYLON_CAMEMU`); run the hardware checklist in `BASLER_PLAN.md` on the rig.
 `SpinnakerCamera` is a scaffold (`NotImplementedError` bodies) until it can be

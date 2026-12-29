@@ -153,3 +153,23 @@ def test_writer_memory_growth_stays_bounded_over_a_long_run(tmp_path):
 def test_resolve_encoder_falls_back_when_preferred_is_unavailable():
     resolved = resolve_encoder("definitely_not_a_real_codec", "libx264")
     assert resolved == "libx264"
+
+
+def test_writer_refuses_frames_of_the_wrong_size(tmp_path):
+    import numpy as np
+    import pytest
+
+    from capture.frame import Frame
+    from capture.frame_queue import BoundedFrameQueue
+    from capture.writer import WriterError, WriterThread
+
+    writer = WriterThread(
+        frame_queue=BoundedFrameQueue(maxsize=4), output_path=tmp_path / "x.mp4", width=16, height=16, fps=30,
+        codec="libx264", crf=28, pixel_format="yuv420p",
+        preroll_frames=[Frame(np.zeros((24, 16), dtype=np.uint8), 0, 0)],
+    )
+    writer.start()
+    writer.stop()
+    writer.join(timeout=30)
+    with pytest.raises(WriterError, match="16x24"):
+        writer.raise_if_failed()

@@ -23,7 +23,7 @@ from capture.writer import WriterThread
 from app.config import AppConfig
 from behavior_schema.timestamps import write_timestamps_csv
 from behavior_schema.trials import TrialRecord, write_trials_csv
-from storage.naming import trial_timestamps_filename, trial_video_filename
+from storage.naming import MAX_TRIALS_PER_SESSION, trial_timestamps_filename, trial_video_filename
 from storage.trial_record import build_trial_record
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ class CameraRig:
     controller: CaptureController
     writer: WriterThread | None = None
     writer_queue: BoundedFrameQueue | None = None
+    preroll_frames: int = 0  # frames written before the start keypress
 
 
 class RecordingSessionController:
@@ -82,6 +83,10 @@ class RecordingSessionController:
         return self._state_machine.elapsed_s
 
     @property
+    def session_dir(self) -> Path:
+        return self._session_dir
+
+    @property
     def rigs(self) -> list[CameraRig]:
         return list(self._rigs)
 
@@ -109,6 +114,12 @@ class RecordingSessionController:
     # -- trial control --
 
     def toggle_trial(self) -> TrialToggleAction:
+        if (
+            self._state_machine.phase is TrialPhase.IDLE
+            and self._state_machine.current_trial_number >= MAX_TRIALS_PER_SESSION
+        ):
+            logger.warning("trial limit (%d) reached; not starting another trial", MAX_TRIALS_PER_SESSION)
+            return TrialToggleAction.REFUSED_MAX_TRIALS
         result = self._state_machine.request_toggle()
         if result.action is TrialToggleAction.STARTED:
             self._start_recording(result.trial_number)
@@ -158,32 +169,27 @@ class RecordingSessionController:
         self._trial_records.pop(trial_number, None)
         self._flags.pop(trial_number, None)
         self._notes.pop(trial_number, None)
-        wall_start = self._trial_wall_start.pop(trial_number, None)
+        self._trial_wall_start.pop(trial_number, None)
 
-        if wall_start is not None:
-            for rig in self._rigs:
-                video_name = self._video_filename(rig, wall_start, trial_number)
-                timestamps_name = self._timestamps_filename(rig, wall_start, trial_number)
-                (self._session_dir / video_name).unlink(missing_ok=True)
-                (self._session_dir / timestamps_name).unlink(missing_ok=True)
+        for rig in self._rigs:
+            (self._session_dir / self._video_filename(rig, trial_number)).unlink(missing_ok=True)
+            (self._session_dir / self._timestamps_filename(rig, trial_number)).unlink(missing_ok=True)
 
         self._persist_trials_csv()
         return trial_number
 
     # -- internals --
 
-    def _video_filename(self, rig: CameraRig, wall_start: datetime, trial_number: int) -> str:
+    def _video_filename(self, rig: CameraRig, trial_number: int) -> str:
         return trial_video_filename(
-            self._animal_id, self._project_name, self._date, self._initials,
-            wall_start, trial_number, view=rig.view_name,
-            include_view_token=self._config.storage.filename_include_view_token,
+            self._animal_id, self._date, trial_number, self._config.storage.modality,
+            view=rig.view_name, include_view_token=self._config.storage.filename_include_view_token,
         )
 
-    def _timestamps_filename(self, rig: CameraRig, wall_start: datetime, trial_number: int) -> str:
+    def _timestamps_filename(self, rig: CameraRig, trial_number: int) -> str:
         return trial_timestamps_filename(
-            self._animal_id, self._project_name, self._date, self._initials,
-            wall_start, trial_number, view=rig.view_name,
-            include_view_token=self._config.storage.filename_include_view_token,
+            self._animal_id, self._date, trial_number, self._config.storage.modality,
+            view=rig.view_name, include_view_token=self._config.storage.filename_include_view_token,
         )
 
     def _start_recording(self, trial_number: int) -> None:
@@ -196,7 +202,7 @@ class RecordingSessionController:
             queue = BoundedFrameQueue(maxsize=self._config.capture.queue_maxsize)
             writer = WriterThread(
                 frame_queue=queue,
-                output_path=self._session_dir / self._video_filename(rig, wall_start, trial_number),
+                output_path=self._session_dir / self._video_filename(rig, trial_number),
                 width=self._config.capture.width,
                 height=self._config.capture.height,
                 fps=self._config.capture.fps,
@@ -209,6 +215,7 @@ class RecordingSessionController:
             rig.controller.attach_sink(queue)
             rig.writer = writer
             rig.writer_queue = queue
+            rig.preroll_frames = len(preroll_frames)
 
         logger.info("trial %d started", trial_number)
 
@@ -220,23 +227,31 @@ class RecordingSessionController:
         total_frames = 0
         total_dropped = 0
         fps_samples: list[float] = []
+        errors: list[Exception] = []
 
         for rig in self._rigs:
             rig.controller.detach_sink()
             assert rig.writer is not None and rig.writer_queue is not None
             rig.writer.stop()
+        for rig in self._rigs:
+            assert rig.writer is not None and rig.writer_queue is not None
             rig.writer.join(timeout=30)
-            rig.writer.raise_if_failed()
+            try:
+                rig.writer.raise_if_failed()
+            except Exception as exc:  # noqa: BLE001 -- finish every camera, then raise
+                logger.error("writer failed for %s: %s", rig.view_name, exc)
+                errors.append(exc)
 
             write_timestamps_csv(
-                self._session_dir / self._timestamps_filename(rig, wall_start, trial_number),
+                self._session_dir / self._timestamps_filename(rig, trial_number),
                 rig.writer.timestamp_rows,
             )
 
             total_frames += rig.writer.frames_written
             total_dropped += rig.writer_queue.dropped_count
             if outcome.duration_s > 0:
-                fps_samples.append(rig.writer.frames_written / outcome.duration_s)
+                # Pre-roll frames were captured before the trial clock started.
+                fps_samples.append((rig.writer.frames_written - rig.preroll_frames) / outcome.duration_s)
 
             rig.writer = None
             rig.writer_queue = None
@@ -255,6 +270,8 @@ class RecordingSessionController:
         self._trial_records[trial_number] = record
         self._persist_trials_csv()
         logger.info("trial %d stopped: %.1fs, auto_flags=%s", trial_number, outcome.duration_s, outcome.auto_flags)
+        if errors:
+            raise errors[0]
 
     def _persist_trials_csv(self) -> None:
         write_trials_csv(self._session_dir / "trials.csv", self.trial_records())

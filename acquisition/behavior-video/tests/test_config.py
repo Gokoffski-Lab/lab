@@ -55,3 +55,22 @@ def test_load_config_rejects_empty_camera_list(tmp_path):
 
     with pytest.raises(ConfigError):
         load_config(bad)
+
+
+def test_shipped_config_uses_labnaming_safe_ids_and_modality():
+    import re
+
+    config = load_config(CONFIG_PATH)
+    assert config.storage.modality == "video"
+    assert not re.fullmatch(config.metadata.animal_id_regex, "R_042")
+    assert re.fullmatch(config.metadata.animal_id_regex, "R042")
+
+
+def test_load_config_rejects_camera_names_that_cannot_go_in_file_names(tmp_path):
+    import pytest
+
+    text = CONFIG_PATH.read_text(encoding="utf-8").replace('name = "lateral"', 'name = "lateral_L"', 1)
+    bad = tmp_path / "config.toml"
+    bad.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match="letters/digits"):
+        load_config(bad)

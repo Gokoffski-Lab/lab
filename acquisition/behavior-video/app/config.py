@@ -7,6 +7,8 @@ directly -- see CLAUDE.md invariant 9 ("Config over literals").
 
 from __future__ import annotations
 
+import re
+
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +63,7 @@ class StorageConfig:
     session_root: str
     min_free_gb: float
     filename_include_view_token: bool
+    modality: str = "video"  # labnaming modality in every trial file name
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,14 @@ def load_config(path: str | Path) -> AppConfig:
         )
         for c in raw["cameras"]
     )
+    names = [c.name for c in cameras]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"{path}: camera names must be unique, got {names}")
     for cam in cameras:
+        if not re.fullmatch(r"[A-Za-z0-9]+", cam.name):
+            raise ConfigError(
+                f"{path}: camera name {cam.name!r} must be letters/digits only (it can go in file names)"
+            )
         if cam.backend not in CAMERA_BACKENDS:
             raise ConfigError(
                 f"{path}: camera {cam.name!r} has backend {cam.backend!r}; "

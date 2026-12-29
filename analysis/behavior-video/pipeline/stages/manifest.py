@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+from labnaming import parse_filename
 
 from pipeline.contracts import ManifestRow
 from pipeline.provenance import Provenance, hash_file, make_provenance, provenance_path_for
@@ -27,25 +28,67 @@ def trial_uid(animal_id: str, project_name: str, date: str, initials: str, view:
     return f"{animal_id}_{project_name}_{date}_{initials}_{view}_t{trial_number:03d}"
 
 
+def _labnaming_match(name: str, suffix: str, trial_number: int) -> dict | None:
+    """Fields of a labnaming trial file (``sub-R042_ses-20261228[_stim-<view>]_run-01_video.mp4``)
+    if it is this trial's file with this suffix, else None."""
+    try:
+        fields = parse_filename(name)
+    except ValueError:
+        return None
+    if fields["run"] != trial_number or "." + fields["ext"] != suffix:
+        return None
+    return fields
+
+
 def _find_trial_file(session_dir: Path, trial_number: int, suffix: str, view: str | None) -> Path | None:
-    """Locates this trial's file by its t<NNN> token, which alone
-    guarantees uniqueness (acquisition/behavior-video/CLAUDE.md "Files and naming"). If a
-    view token is present in the filenames (multi-camera sessions), prefer
-    the match for this view; a single-camera session has no view token at
-    all, so falls back to matching on the trial token alone.
+    """Locates this trial's file. Two naming schemes are read:
+
+    - labnaming (current acquisition app): ``run-NN`` is the trial number and the
+      optional ``stim-<view>`` token is the camera view; ``suffix`` is ``.mp4`` or
+      ``.timestamps.csv``.
+    - legacy (sessions recorded before the switch): the ``t<NNN>`` token is the
+      trial number and the view, if present, is a ``_<view>_`` token; the
+      timestamps suffix is ``_timestamps.csv``.
+
+    If a view token is present (multi-camera sessions), prefer the match for
+    this view; a single-camera session has no view token at all, so falls back
+    to matching on the trial alone.
     """
-    token = f"_t{trial_number:03d}"
-    candidates = [
-        p for p in session_dir.iterdir()
-        if p.is_file() and p.name.endswith(suffix) and token in p.name[: -len(suffix)]
-    ]
-    if view:
-        view_matches = [p for p in candidates if f"_{view}_" in p.name]
-        if view_matches:
-            candidates = view_matches
+    files = [p for p in session_dir.iterdir() if p.is_file()]
+
+    labnaming = [(p, f) for p in files if (f := _labnaming_match(p.name, suffix, trial_number))]
+    if labnaming:
+        candidates = [p for p, _ in labnaming]
+        if view:
+            view_matches = [p for p, f in labnaming if f["stim"] == view]
+            if view_matches:
+                candidates = view_matches
+    else:
+        legacy_suffix = "_timestamps.csv" if suffix == ".timestamps.csv" else suffix
+        token = f"_t{trial_number:03d}"
+        candidates = [
+            p for p in files
+            if p.name.endswith(legacy_suffix) and token in p.name[: -len(legacy_suffix)]
+        ]
+        if view:
+            view_matches = [p for p in candidates if f"_{view}_" in p.name]
+            if view_matches:
+                candidates = view_matches
     if len(candidates) > 1:
         raise ValueError(f"ambiguous file match for trial {trial_number} in {session_dir}: {candidates}")
     return candidates[0] if candidates else None
+
+
+def find_session_directories(archive_root: Path) -> list[Path]:
+    """Session directories under archive_root: any directory holding a
+    session_metadata.json, either directly under the root (legacy
+    ``<root>/<session>/``) or one level down (``<root>/<project>/<session>/``,
+    the current acquisition layout). Anything else is ignored."""
+    archive_root = Path(archive_root)
+    found = set()
+    for pattern in ("*/session_metadata.json", "*/*/session_metadata.json"):
+        found.update(p.parent for p in archive_root.glob(pattern) if p.is_file())
+    return sorted(found)
 
 
 def scan_session_directory(session_dir: Path, view: str) -> list[ManifestRow]:
@@ -56,7 +99,7 @@ def scan_session_directory(session_dir: Path, view: str) -> list[ManifestRow]:
     rows = []
     for trial in trials:
         video_path = _find_trial_file(session_dir, trial.trial_number, ".mp4", view)
-        timestamps_path = _find_trial_file(session_dir, trial.trial_number, "_timestamps.csv", view)
+        timestamps_path = _find_trial_file(session_dir, trial.trial_number, ".timestamps.csv", view)
         rows.append(
             ManifestRow(
                 trial_uid=trial_uid(
@@ -127,11 +170,8 @@ def build_manifest(archive_root: Path, views: tuple[str, ...]) -> pd.DataFrame:
     as a session iff it has a session_metadata.json -- anything else under
     archive_root is ignored rather than erroring, since the archive may
     hold other files alongside session directories."""
-    archive_root = Path(archive_root)
     rows: list[ManifestRow] = []
-    for session_dir in sorted(p for p in archive_root.iterdir() if p.is_dir()):
-        if not (session_dir / "session_metadata.json").exists():
-            continue
+    for session_dir in find_session_directories(archive_root):
         for view in views:
             rows.extend(scan_session_directory(session_dir, view))
     return manifest_rows_to_dataframe(rows)
@@ -143,13 +183,13 @@ def compute_manifest_input_hashes(archive_root: Path) -> dict[str, str]:
     manifest instead of silently reusing a stale one (invariant 4)."""
     archive_root = Path(archive_root)
     hashes: dict[str, str] = {}
-    for session_dir in sorted(p for p in archive_root.iterdir() if p.is_dir()):
+    for session_dir in find_session_directories(archive_root):
+        key = session_dir.relative_to(archive_root).as_posix()
         meta_path = session_dir / "session_metadata.json"
         trials_path = session_dir / "trials.csv"
-        if meta_path.exists():
-            hashes[f"{session_dir.name}/session_metadata.json"] = hash_file(meta_path)
+        hashes[f"{key}/session_metadata.json"] = hash_file(meta_path)
         if trials_path.exists():
-            hashes[f"{session_dir.name}/trials.csv"] = hash_file(trials_path)
+            hashes[f"{key}/trials.csv"] = hash_file(trials_path)
     return hashes
 
 

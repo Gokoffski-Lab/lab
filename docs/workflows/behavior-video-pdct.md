@@ -31,6 +31,33 @@ Pick the SDK per camera with `backend = "basler"` or `"spinnaker"` in `config.to
 with `python -m app` (`--mock` for no camera), and the pipeline from `analysis/behavior-video/` with
 `python -m pipeline <stage>`.
 
+## Recording a session (acquisition PC)
+1. From `acquisition/behavior-video/`, run `python -m app` (or `python -m app --mock` to practise with no camera).
+2. Enter the animal ID, pick the project and your initials, then click **Start Session**.
+   Preflight checks every camera (detected, UserSet1 loaded), FFmpeg and free disk; any failure blocks the session.
+   If a camera then fails to start, an error appears and no session folder is created.
+3. **Space** starts and stops a trial (a stop inside `min_trial_duration_s` is ignored). Reason-code keys
+   (shown on screen) flag the current or last trial; **Ctrl+Delete** discards the last trial.
+4. **End Session** stops the cameras and opens the review table. With no trials recorded, the recording screen
+   is locked instead; close the window.
+5. A red **RECORDING ERROR** on the recording screen means a video failed to write. Check that trial's files and
+   `acquisition.log` in the session folder. If it names `h264_qsv`, set `codec = "libx264"` in `config.toml`.
+
+`trials.csv` `achieved_fps` counts only frames recorded after the start keypress (pre-roll excluded).
+
+Files follow the [lab naming convention](../sops/file-naming.md), one folder per animal, project and day:
+
+```
+sessions/pdct-pilot/sub-R042_ses-20261228/
+    session_metadata.json  trials.csv  acquisition.log
+    sub-R042_ses-20261228_run-01_video.mp4
+    sub-R042_ses-20261228_run-01_video.timestamps.csv
+```
+
+`run-NN` is the trial number (at most 99 trials per session). Initials are recorded in `session_metadata.json`,
+not in names. Animal IDs are letters and digits only. The analysis manifest reads these sessions and older ones
+named `..._tNNN.mp4`.
+
 ### Or run the analysis pipeline in Docker
 The pipeline also ships as a container image (`cpu` for everything but DeepLabCut, `gpu` with PyTorch
 CUDA 12.8 + DeepLabCut 3), which is the easiest way to get the GPU environment right and the way to run it on

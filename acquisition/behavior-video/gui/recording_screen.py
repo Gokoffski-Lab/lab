@@ -11,16 +11,22 @@ into a keypress handler (invariant 8).
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QKeyEvent, QPixmap
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from capture.frame import Frame
 from capture.recording_session import RecordingSessionController
-from capture.trial_state_machine import TrialPhase
+from capture.trial_state_machine import TrialPhase, TrialToggleAction
 from paradigms.paradigm import ReasonCode
 
+logger = logging.getLogger(__name__)
+
 _LARGE_FONT = "font-size: 24pt; font-weight: bold;"
+_PREVIEW_MIN_W, _PREVIEW_MIN_H = 320, 180  # layout minimum only; frames are scaled to fit
+_ERROR_STYLE = "color: #c00; font-size: 16pt; font-weight: bold;"
 _CHIP_INACTIVE = "padding: 4px 10px; border: 1px solid gray; border-radius: 4px;"
 _CHIP_ACTIVE = "padding: 4px 10px; border: 2px solid #c00; border-radius: 4px; background-color: #fdd; font-weight: bold;"
 
@@ -78,18 +84,25 @@ class RecordingScreen(QWidget):
         preview_layout = QGridLayout()
         for i, rig in enumerate(controller.rigs):
             label = QLabel(rig.view_name)
+            label.setMinimumSize(_PREVIEW_MIN_W, _PREVIEW_MIN_H)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             preview_layout.addWidget(label, 0, i)
             self.preview_labels.append(label)
 
+        self.message_label = QLabel()
+
         layout = QVBoxLayout()
         layout.addLayout(readout_layout)
+        layout.addWidget(self.message_label)
         layout.addLayout(flags_layout)
         layout.addLayout(buttons_layout)
-        layout.addLayout(preview_layout)
+        layout.addLayout(preview_layout, stretch=1)  # previews take the spare space
         self.setLayout(layout)
 
         self._refresh()
 
+        self._error_text = ""
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._on_timer)
         self._timer.start(max(1, int(1000 / preview_fps)))
@@ -108,8 +121,31 @@ class RecordingScreen(QWidget):
             return
         super().keyPressEvent(event)
 
+    def shutdown(self, message: str) -> None:
+        """Called once the cameras have stopped: no more trials, keys or ticks."""
+        self._timer.stop()
+        self.start_stop_button.setEnabled(False)
+        self.setEnabled(False)
+        self.message_label.setText(message)
+
+    def _show_error(self, exc: Exception) -> None:
+        logger.error("trial error: %s", exc)
+        # Sticky for the rest of the session: later keypresses don't clear it.
+        self._error_text = f"RECORDING ERROR, check this trial's video: {exc}"
+        self.message_label.setStyleSheet(_ERROR_STYLE)
+        self.message_label.setText(self._error_text)
+
     def _toggle_trial(self) -> None:
-        self._controller.toggle_trial()
+        try:
+            action = self._controller.toggle_trial()
+        except Exception as exc:  # noqa: BLE001 -- show it; never swallow silently
+            self._show_error(exc)
+            self._refresh()
+            return
+        if action is TrialToggleAction.REFUSED_MAX_TRIALS:
+            self.message_label.setText("Trial limit for this session reached (99); start a new session.")
+        else:
+            self.message_label.setText(self._error_text)
         self._refresh()
 
     def _discard_last(self) -> None:
@@ -117,7 +153,10 @@ class RecordingScreen(QWidget):
         self._refresh()
 
     def _on_timer(self) -> None:
-        self._controller.tick()
+        try:
+            self._controller.tick()
+        except Exception as exc:  # noqa: BLE001 -- auto-stop failed to finalize
+            self._show_error(exc)
         self._refresh()
         self._refresh_preview()
 
@@ -137,4 +176,6 @@ class RecordingScreen(QWidget):
         for label, rig in zip(self.preview_labels, self._controller.rigs):
             frame = rig.controller.latest_frame
             if frame is not None:
-                label.setPixmap(frame_to_pixmap(frame))
+                label.setPixmap(
+                    frame_to_pixmap(frame).scaled(label.width(), label.height(), Qt.AspectRatioMode.KeepAspectRatio)
+                )

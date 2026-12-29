@@ -33,18 +33,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def build_window(config, mock: bool, probe_encoders: bool = True):
+    """Builds cameras, paradigm and window. Separate from ``main`` so tests
+    can construct the full app without entering the Qt event loop."""
+    from app.camera_factory import create_cameras
+    from app.main_window import MainWindow
+    from paradigms.pdct import PDCTParadigm
+
+    if config.active_paradigm != "pdct":
+        raise ValueError(f"unknown paradigm {config.active_paradigm!r}; only 'pdct' is available")
+    cameras = create_cameras(config.cameras, config.capture, mock=mock)
+    paradigm = PDCTParadigm(config.keymap, config.reason_code_labels)
+    return MainWindow(config, cameras, paradigm, probe_encoders=probe_encoders)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     config = load_config(args.config)
-    logging.basicConfig(level=getattr(logging, config.log_level.upper(), logging.INFO))
-
-    # Wired once the GUI screens exist (A5 session setup, A6 recording).
-    # Until then this is a config-loading/preflight smoke entry point only.
-    raise NotImplementedError(
-        "GUI not wired yet -- session setup (A5) and recording (A6) screens "
-        "are not implemented. Config loaded and validated successfully: "
-        f"paradigm={config.active_paradigm!r}, mock={args.mock!r}"
+    logging.basicConfig(
+        level=getattr(logging, config.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = build_window(config, mock=args.mock)
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":

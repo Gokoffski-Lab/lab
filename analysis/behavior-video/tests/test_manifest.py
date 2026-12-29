@@ -170,3 +170,80 @@ def test_write_manifest_provenance_changes_when_a_session_changes(tmp_path):
 
     fresh_hashes = compute_manifest_input_hashes(archive_root)
     assert prov.matches_inputs(fresh_hashes, "cfg123") is False
+
+
+def _write_labnaming_session(
+    archive_root: Path, animal_id: str, project_name: str, date: str, trials: list[TrialRecord],
+    views: list[str] | None = None,
+) -> Path:
+    """The current acquisition layout: <root>/<project>/sub-<id>_ses-<date>/ with
+    labnaming trial files (run-NN, optional stim-<view>, .timestamps.csv)."""
+    session_dir = archive_root / project_name / f"sub-{animal_id}_ses-{date}"
+    session_dir.mkdir(parents=True)
+    meta = SessionMetadata(
+        animal_id=animal_id, project_name=project_name, date=date, experimenter_initials="WL",
+        session_start_timestamp=f"{date}T09:00:00",
+        cameras=(CameraInfo(serial="123", user_set_loaded="UserSet1", user_set_verified=True),),
+        app_version="0.1.0", git_commit="deadbeef", ffmpeg_encoder="h264_qsv",
+        ffmpeg_params="-global_quality 18", rig_id="rig-1",
+    )
+    meta.write_json(session_dir / "session_metadata.json")
+    write_trials_csv(session_dir / "trials.csv", trials)
+    for trial in trials:
+        for view in views or [None]:
+            stim = f"_stim-{view}" if view else ""
+            base = f"sub-{animal_id}_ses-{date}{stim}_run-{trial.trial_number:02d}_video"
+            (session_dir / f"{base}.mp4").write_bytes(b"fake-video")
+            (session_dir / f"{base}.timestamps.csv").write_text("#schema_version=1\n", encoding="utf-8")
+    return session_dir
+
+
+def test_build_manifest_reads_labnaming_sessions_under_project_folders(tmp_path):
+    archive_root = tmp_path / "archive"
+    session_dir = _write_labnaming_session(archive_root, "R042", "pdct-pilot", "20260811", [_trial(1), _trial(2)])
+
+    df = build_manifest(archive_root, views=("lateral_L",))
+
+    assert list(df["trial_number"]) == [1, 2]
+    assert list(df["video_path"]) == [
+        str(session_dir / "sub-R042_ses-20260811_run-01_video.mp4"),
+        str(session_dir / "sub-R042_ses-20260811_run-02_video.mp4"),
+    ]
+    assert df["timestamps_path"].iloc[0] == str(session_dir / "sub-R042_ses-20260811_run-01_video.timestamps.csv")
+
+
+def test_build_manifest_picks_the_view_from_the_labnaming_stim_token(tmp_path):
+    archive_root = tmp_path / "archive"
+    session_dir = _write_labnaming_session(
+        archive_root, "R042", "pdct-pilot", "20260811", [_trial(1)], views=["lateral", "top"]
+    )
+
+    df = build_manifest(archive_root, views=("lateral", "top"))
+
+    assert dict(zip(df["view"], df["video_path"])) == {
+        "lateral": str(session_dir / "sub-R042_ses-20260811_stim-lateral_run-01_video.mp4"),
+        "top": str(session_dir / "sub-R042_ses-20260811_stim-top_run-01_video.mp4"),
+    }
+
+
+def test_build_manifest_reads_legacy_and_labnaming_sessions_together(tmp_path):
+    archive_root = tmp_path / "archive"
+    _write_session(archive_root, "R041", "pdct-pilot", "20260810", "WL", [_trial(1)])
+    _write_labnaming_session(archive_root, "R042", "pdct-pilot", "20260811", [_trial(1)])
+
+    df = build_manifest(archive_root, views=("lateral_L",))
+
+    assert sorted(df["animal_id"]) == ["R041", "R042"]
+    assert all(df["video_path"] != "") and all(df["timestamps_path"] != "")
+
+
+def test_manifest_input_hashes_key_nested_sessions_by_relative_path(tmp_path):
+    archive_root = tmp_path / "archive"
+    _write_labnaming_session(archive_root, "R042", "pdct-pilot", "20260811", [_trial(1)])
+
+    hashes = compute_manifest_input_hashes(archive_root)
+
+    assert set(hashes) == {
+        "pdct-pilot/sub-R042_ses-20260811/session_metadata.json",
+        "pdct-pilot/sub-R042_ses-20260811/trials.csv",
+    }
