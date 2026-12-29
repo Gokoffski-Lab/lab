@@ -25,8 +25,10 @@ The Fiji pipeline (`rbpms_count.ipynb`: Simple RGC counts reviewed in Fiji) is *
 in the folder so older counts can be reproduced; its steps are at the end of this page.
 
 ## Before you start
-- The conda environment `environment-microsam.yml` (micro-SAM, PyTorch, napari, the micro-SAM napari plugin):
-  `conda env create -f analysis/rbpms-count/environment-microsam.yml`. Reviewers need no GPU.
+- Reviewers: [install Pixi](../setup/pixi.md) and run `pixi run review <review folder> --reviewer <initials>` from
+  the repo folder. Reviewers need no GPU.
+- Or the conda environment `environment-microsam.yml` (micro-SAM, PyTorch, napari, the micro-SAM napari plugin):
+  `conda env create -f analysis/rbpms-count/environment-microsam.yml`.
 - Raw images stay on CRSP or local `data/<retina>/`. Never commit images, `output-microsam/`, `review/` folders or
   tracking logs; `.gitignore` excludes them.
 

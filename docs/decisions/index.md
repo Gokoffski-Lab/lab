@@ -10,3 +10,4 @@ Don't edit old ones; write a new one that supersedes them.
 | [0003](0003-bids-file-naming.md) | BIDS-style file names built by shared helpers | Accepted (OD/OS/OU) |
 | [0004](0004-public-repo.md) | The repo is public: code and instructions only | Accepted |
 | [0005](0005-containers.md) | Docker images for analysis tools, native installs at the rig | Proposed |
+| [0006](0006-pixi-environments.md) | One `pixi.toml`, one environment per analysis tool | Proposed |

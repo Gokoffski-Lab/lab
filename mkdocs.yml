@@ -48,6 +48,7 @@ nav:
       - OptoDrum: workflows/optodrum.md
       - New workflow template: workflows/_template.md
   - Setup:
+      - Installing the analysis tools (Pixi): setup/pixi.md
       - PTB-3 on Apple Silicon: setup/ptb3-apple-silicon.md
       - Basler / pylon: setup/basler-pylon.md
       - Blackfly S / Spinnaker: setup/blackfly-spinnaker.md
@@ -60,6 +61,7 @@ nav:
       - 0003 BIDS-style file names: decisions/0003-bids-file-naming.md
       - 0004 Public repo: decisions/0004-public-repo.md
       - 0005 Containers for analysis: decisions/0005-containers.md
+      - 0006 One Pixi file for analysis tools: decisions/0006-pixi-environments.md
   - Contributing:
       - Working in the monorepo: contributing/monorepo.md
   - Migration status: migration.md

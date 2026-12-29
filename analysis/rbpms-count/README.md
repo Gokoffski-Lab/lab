@@ -35,6 +35,11 @@ folder, documented at the end of this page, so older counts can be reproduced.
 
 ## Set up once
 
+**Reviewers, quickest:** install [Pixi](https://gokoffski-lab.github.io/lab/setup/pixi/), clone `Gokoffski-Lab/lab`,
+and from the repo folder run `pixi run review <review folder> --reviewer <your initials>` (also `pixi run
+mark-clover ...`). The `review` environment in the root `pixi.toml` has the same packages as
+`environment-microsam.yml`. The conda route below works too.
+
 1. Install [Miniforge](https://conda-forge.org/download/) if you do not have conda.
 2. Get this repository (GitHub Desktop: **File > Clone repository**, `Gokoffski-Lab/lab`), and open a terminal in
    `analysis/rbpms-count`.

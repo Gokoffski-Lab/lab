@@ -24,6 +24,7 @@ derivatives/
 # !shared/tests/fixtures/*.tif
 
 # ---- Python ----
+.pixi/
 __pycache__/
 *.py[cod]
 *.egg-info/
